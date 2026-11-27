@@ -42,6 +42,12 @@ data class EngineRuntimeState(
     val isAlwaysOn: Boolean = false,
     val isLockdown: Boolean = false,
     val networkHandoffCount: Int = 0,
+    val autoSelectActive: Boolean = false,
+    val autoSelectChecking: Boolean = false,
+    val autoSelectCurrentLatencyMs: Int? = null,
+    val autoSelectSwitchCount: Int = 0,
+    val autoSelectLastCheckedAtMs: Long? = null,
+    val autoSelectLastAction: String = "",
     val lastError: String? = null,
     val logs: List<LogEntry> = emptyList(),
 )
@@ -100,6 +106,12 @@ object XrayEngineState {
                 totalUpBytes = if (resetMetrics) 0L else current.totalUpBytes,
                 totalDownBytes = if (resetMetrics) 0L else current.totalDownBytes,
                 networkHandoffCount = if (resetMetrics) 0 else current.networkHandoffCount,
+                autoSelectActive = if (status == TunnelStatus.IDLE || status == TunnelStatus.ERROR) false else current.autoSelectActive,
+                autoSelectChecking = if (status == TunnelStatus.IDLE || status == TunnelStatus.ERROR) false else current.autoSelectChecking,
+                autoSelectCurrentLatencyMs = if (resetMetrics) null else current.autoSelectCurrentLatencyMs,
+                autoSelectSwitchCount = if (status == TunnelStatus.IDLE || status == TunnelStatus.ERROR) 0 else current.autoSelectSwitchCount,
+                autoSelectLastCheckedAtMs = if (status == TunnelStatus.IDLE || status == TunnelStatus.ERROR) null else current.autoSelectLastCheckedAtMs,
+                autoSelectLastAction = if (status == TunnelStatus.IDLE || status == TunnelStatus.ERROR) "" else current.autoSelectLastAction,
                 isAlwaysOn = if (status == TunnelStatus.IDLE) false else current.isAlwaysOn,
                 isLockdown = if (status == TunnelStatus.IDLE) false else current.isLockdown,
                 activeConfigJson = configJson,
@@ -153,6 +165,26 @@ object XrayEngineState {
                 isAlwaysOn = isAlwaysOn,
                 isLockdown = isLockdown,
                 networkHandoffCount = if (incrementHandoff) current.networkHandoffCount + 1 else current.networkHandoffCount,
+            )
+        }
+    }
+
+    fun updateAutoSelectState(
+        active: Boolean = _state.value.autoSelectActive,
+        checking: Boolean = _state.value.autoSelectChecking,
+        currentLatencyMs: Int? = _state.value.autoSelectCurrentLatencyMs,
+        incrementSwitchCount: Boolean = false,
+        lastCheckedAtMs: Long? = _state.value.autoSelectLastCheckedAtMs,
+        lastAction: String = _state.value.autoSelectLastAction,
+    ) {
+        _state.update { current ->
+            current.copy(
+                autoSelectActive = active,
+                autoSelectChecking = checking,
+                autoSelectCurrentLatencyMs = currentLatencyMs,
+                autoSelectSwitchCount = if (incrementSwitchCount) current.autoSelectSwitchCount + 1 else current.autoSelectSwitchCount,
+                autoSelectLastCheckedAtMs = lastCheckedAtMs,
+                autoSelectLastAction = lastAction,
             )
         }
     }

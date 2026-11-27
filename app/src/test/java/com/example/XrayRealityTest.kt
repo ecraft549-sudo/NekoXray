@@ -2756,4 +2756,223 @@ class XrayRealityTest {
             db.close()
         }
     }
+
+    @Test
+    fun `auto profile selector filters valid candidates scopes groups caps probe batch and picks best initial`() {
+        val validG1Fast = com.example.core.model.ProxyProfile(
+            id = 1L,
+            groupId = 10L,
+            name = "DE Fast",
+            protocol = ProxyProtocol.SOCKS5,
+            serverAddress = "198.51.100.10",
+            serverPort = 1080,
+            security = SecurityType.NONE,
+            tlsLatencyMs = 45,
+        )
+        val validG1Slow = com.example.core.model.ProxyProfile(
+            id = 2L,
+            groupId = 10L,
+            name = "US Slow",
+            protocol = ProxyProtocol.SOCKS5,
+            serverAddress = "198.51.100.11",
+            serverPort = 1080,
+            security = SecurityType.NONE,
+            tlsLatencyMs = 210,
+        )
+        val invalidG1 = com.example.core.model.ProxyProfile(
+            id = 3L,
+            groupId = 10L,
+            name = "Broken Empty",
+            protocol = ProxyProtocol.SOCKS5,
+            serverAddress = "",
+            serverPort = 0,
+            security = SecurityType.NONE,
+        )
+        val validG2Fastest = com.example.core.model.ProxyProfile(
+            id = 4L,
+            groupId = 20L,
+            name = "FI Ultra",
+            protocol = ProxyProtocol.SOCKS5,
+            serverAddress = "198.51.100.12",
+            serverPort = 1080,
+            security = SecurityType.NONE,
+            tlsLatencyMs = 25,
+        )
+        val all = listOf(validG1Fast, validG1Slow, invalidG1, validG2Fastest)
+
+        // Current group scoping excludes invalid profiles and other groups
+        val g1Candidates = com.example.core.vpn.AutoProfileSelector.filterCandidates(
+            allProfiles = all,
+            selectedGroupId = 10L,
+            scopeCurrentGroup = true,
+        )
+        assertEquals(listOf(1L, 2L), g1Candidates.map { it.id })
+
+        // Empty group falls back to all valid profiles
+        val fallbackCandidates = com.example.core.vpn.AutoProfileSelector.filterCandidates(
+            allProfiles = all,
+            selectedGroupId = 999L,
+            scopeCurrentGroup = true,
+        )
+        assertEquals(listOf(1L, 2L, 4L), fallbackCandidates.map { it.id })
+
+        // Initial pick respects group scope & cached latency
+        val bestInG1 = com.example.core.vpn.AutoProfileSelector.pickBestInitialProfile(
+            allProfiles = all,
+            preferredProfileId = 2L,
+            selectedGroupId = 10L,
+            scopeCurrentGroup = true,
+        )
+        assertEquals(1L, bestInG1?.id)
+
+        val bestGlobal = com.example.core.vpn.AutoProfileSelector.pickBestInitialProfile(
+            allProfiles = all,
+            preferredProfileId = 2L,
+            selectedGroupId = 10L,
+            scopeCurrentGroup = false,
+        )
+        assertEquals(4L, bestGlobal?.id)
+
+        // Probe batch caps size and always preserves active node first
+        val many = (1L..20L).map { idx ->
+            com.example.core.model.ProxyProfile(
+                id = idx,
+                groupId = 1L,
+                name = "Node $idx",
+                protocol = ProxyProtocol.SOCKS5,
+                serverAddress = "198.51.100.${idx.toInt()}",
+                serverPort = 1080,
+                security = SecurityType.NONE,
+                tlsLatencyMs = (300 - idx.toInt() * 10),
+            )
+        }
+        val batch = com.example.core.vpn.AutoProfileSelector.selectProbeBatch(
+            candidates = many,
+            activeProfileId = 1L,
+            maxCount = 5,
+        )
+        assertEquals(5, batch.size)
+        assertEquals(1L, batch.first().id)
+        assertTrue("Expected fastest cached node (id=20) in batch", batch.any { it.id == 20L })
+    }
+
+    @Test
+    fun `auto profile selector enforces hysteresis cooldown and immediate fast failover`() {
+        val nodeA = com.example.core.model.ProxyProfile(
+            id = 101L,
+            name = "Node A",
+            protocol = ProxyProtocol.SOCKS5,
+            serverAddress = "198.51.100.21",
+            serverPort = 1080,
+            security = SecurityType.NONE,
+        )
+        val nodeB = com.example.core.model.ProxyProfile(
+            id = 102L,
+            name = "Node B",
+            protocol = ProxyProtocol.SOCKS5,
+            serverAddress = "198.51.100.22",
+            serverPort = 1080,
+            security = SecurityType.NONE,
+        )
+        val candidates = listOf(nodeA, nodeB)
+        val now = 1_000_000L
+
+        // 1. Small improvement (100ms -> 70ms, diff 30ms < threshold 60ms) must NOT flap
+        val stayDecision = com.example.core.vpn.AutoProfileSelector.decideSwitch(
+            activeProfileId = 101L,
+            candidates = candidates,
+            probeResults = mapOf(101L to 100, 102L to 70),
+            switchThresholdMs = 60,
+            failoverEnabled = true,
+            lastSwitchAtMs = 0L,
+            nowMs = now,
+        )
+        assertEquals(com.example.core.vpn.AutoSwitchReason.NONE, stayDecision.reason)
+        assertEquals(null, stayDecision.targetProfile)
+
+        // 2. Significant improvement (180ms -> 80ms, diff 100ms >= 60ms) triggers FASTER_NODE_FOUND
+        val switchDecision = com.example.core.vpn.AutoProfileSelector.decideSwitch(
+            activeProfileId = 101L,
+            candidates = candidates,
+            probeResults = mapOf(101L to 180, 102L to 80),
+            switchThresholdMs = 60,
+            failoverEnabled = true,
+            lastSwitchAtMs = 0L,
+            nowMs = now,
+        )
+        assertEquals(com.example.core.vpn.AutoSwitchReason.FASTER_NODE_FOUND, switchDecision.reason)
+        assertEquals(102L, switchDecision.targetProfile?.id)
+        assertEquals(80, switchDecision.targetLatencyMs)
+
+        // 3. Cooldown blocks premature switch to faster node when last switch was 5s ago
+        val cooldownBlocked = com.example.core.vpn.AutoProfileSelector.decideSwitch(
+            activeProfileId = 101L,
+            candidates = candidates,
+            probeResults = mapOf(101L to 220, 102L to 50),
+            switchThresholdMs = 60,
+            failoverEnabled = true,
+            lastSwitchAtMs = now - 5_000L,
+            nowMs = now,
+        )
+        assertEquals(com.example.core.vpn.AutoSwitchReason.NONE, cooldownBlocked.reason)
+
+        // 4. Active node unreachable triggers immediate failover even during normal cooldown (after 4s guard)
+        val failoverDecision = com.example.core.vpn.AutoProfileSelector.decideSwitch(
+            activeProfileId = 101L,
+            candidates = candidates,
+            probeResults = mapOf(101L to null, 102L to 140),
+            switchThresholdMs = 60,
+            failoverEnabled = true,
+            lastSwitchAtMs = now - 5_000L,
+            nowMs = now,
+        )
+        assertEquals(com.example.core.vpn.AutoSwitchReason.FAILOVER_ACTIVE_UNREACHABLE, failoverDecision.reason)
+        assertEquals(102L, failoverDecision.targetProfile?.id)
+
+        // 5. All nodes unreachable -> NONE (keep current session rather than thrashing)
+        val allDown = com.example.core.vpn.AutoProfileSelector.decideSwitch(
+            activeProfileId = 101L,
+            candidates = candidates,
+            probeResults = mapOf(101L to null, 102L to null),
+            switchThresholdMs = 60,
+            failoverEnabled = true,
+            lastSwitchAtMs = 0L,
+            nowMs = now,
+        )
+        assertEquals(com.example.core.vpn.AutoSwitchReason.NONE, allDown.reason)
+    }
+
+    @Test
+    fun `auto select service intents are not treated as always-on and engine state resets on idle`() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val syncIntent = com.example.core.vpn.XrayVpnService.buildSyncAutoSelectIntent(ctx)
+        val scanIntent = com.example.core.vpn.XrayVpnService.buildScanAutoSelectNowIntent(ctx)
+        org.junit.Assert.assertFalse(com.example.core.vpn.XrayVpnService.isSystemAlwaysOnInvocation(syncIntent))
+        org.junit.Assert.assertFalse(com.example.core.vpn.XrayVpnService.isSystemAlwaysOnInvocation(scanIntent))
+
+        com.example.core.vpn.XrayEngineState.updateStatus(
+            status = com.example.core.vpn.TunnelStatus.CONNECTED,
+            profileId = 7L,
+            profileName = "Auto Test Node",
+        )
+        com.example.core.vpn.XrayEngineState.updateAutoSelectState(
+            active = true,
+            checking = false,
+            currentLatencyMs = 64,
+            lastCheckedAtMs = 123456L,
+            lastAction = "Switched -> Auto Test Node (64ms)",
+            incrementSwitchCount = true,
+        )
+        val activeState = com.example.core.vpn.XrayEngineState.state.value
+        assertTrue(activeState.autoSelectActive)
+        assertEquals(64, activeState.autoSelectCurrentLatencyMs)
+        assertEquals(1, activeState.autoSelectSwitchCount)
+
+        com.example.core.vpn.XrayEngineState.updateStatus(status = com.example.core.vpn.TunnelStatus.IDLE)
+        val idleState = com.example.core.vpn.XrayEngineState.state.value
+        org.junit.Assert.assertFalse(idleState.autoSelectActive)
+        assertEquals(null, idleState.autoSelectCurrentLatencyMs)
+        assertEquals(0, idleState.autoSelectSwitchCount)
+    }
 }
+

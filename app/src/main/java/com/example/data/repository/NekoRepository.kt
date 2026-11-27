@@ -97,6 +97,17 @@ class NekoRepository(
 
     suspend fun getProfile(id: Long): ProxyProfile? = profileDao.getById(id)?.toDomain()
 
+    suspend fun recordLiveLatency(profileId: Long, liveDelayMs: Int?) {
+        if (profileId <= 0L) return
+        val existing = profileDao.getById(profileId) ?: return
+        profileDao.updateLatency(
+            id = profileId,
+            latencyMs = existing.latencyMs,
+            tlsLatencyMs = liveDelayMs,
+            testedAt = System.currentTimeMillis(),
+        )
+    }
+
     suspend fun saveProfile(profile: ProxyProfile): Long {
         val id = profileDao.insert(ProfileEntity.fromDomain(profile))
         return if (profile.id > 0L) profile.id else id

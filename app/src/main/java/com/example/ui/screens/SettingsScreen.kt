@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -23,16 +24,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,8 +56,13 @@ import com.example.core.model.IPv6Mode
 import com.example.core.model.ServiceMode
 import com.example.core.model.XRAY_CORE_VERSION
 import com.example.core.model.XraySettings
+import com.example.core.vpn.AutoProfileSelector
+import com.example.core.vpn.TunnelStatus
 import com.example.core.widget.NekoWidgetManager
+import com.example.ui.components.TagPill
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.SignalAmber
+import com.example.ui.theme.SignalEmerald
 import com.example.ui.viewmodel.NekoUiState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -62,6 +72,7 @@ fun SettingsScreen(
     onUpdateSettings: ((XraySettings) -> XraySettings) -> Unit,
     onOpenAppManager: () -> Unit,
     modifier: Modifier = Modifier,
+    onTriggerAutoSelectScan: () -> Unit = {},
     onNotice: (String) -> Unit = {},
 ) {
     val s = state.settings
@@ -178,6 +189,177 @@ fun SettingsScreen(
                         checked = s.darkTheme,
                         onCheckedChange = { c -> onUpdateSettings { it.copy(darkTheme = c) } },
                     )
+                }
+            }
+        }
+
+        // Real-Time Auto-Select & Fast Failover
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_auto_select_card"),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.autoSelectTitle, style = MaterialTheme.typography.titleMedium)
+                    }
+                    SettingToggle(
+                        title = strings.autoSelectTitle,
+                        subtitle = strings.autoSelectSubtitle,
+                        checked = s.autoSelectEnabled,
+                        onCheckedChange = { enabled -> onUpdateSettings { it.copy(autoSelectEnabled = enabled) } },
+                        toggleTestTag = "settings_auto_select_toggle",
+                    )
+                    if (s.autoSelectEnabled) {
+                        val engine = state.engineState
+                        val isConnected = engine.status == TunnelStatus.CONNECTED
+                        val isBusy = engine.autoSelectChecking || state.isTestingAll
+                        val rangeLabel = AutoProfileSelector.formatIntervalRange(s.autoSelectIntervalSec)
+                        val statusTint = if (isConnected) SignalEmerald else MaterialTheme.colorScheme.primary
+
+                        Surface(
+                            color = statusTint.copy(alpha = 0.09f),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, statusTint.copy(alpha = 0.35f), MaterialTheme.shapes.medium)
+                                .testTag("settings_auto_select_status_box"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        if (isBusy) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = statusTint,
+                                            )
+                                        }
+                                        Text(
+                                            text = when {
+                                                isBusy -> strings.autoSelectCheckingLabel
+                                                isConnected && engine.activeProfileName.isNotBlank() ->
+                                                    "${strings.statusConnected} · ${engine.activeProfileName}"
+                                                else -> strings.autoSelectIdleHint
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = statusTint,
+                                        )
+                                    }
+                                    if (isConnected && engine.autoSelectCurrentLatencyMs != null) {
+                                        val ms = engine.autoSelectCurrentLatencyMs
+                                        val pingColor = if (ms < 220) SignalEmerald else SignalAmber
+                                        TagPill(
+                                            text = "${strings.autoSelectLivePrefix} ${ms}ms",
+                                            containerColor = pingColor.copy(alpha = 0.16f),
+                                            contentColor = pingColor,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${strings.autoSelectEverySuffix} $rangeLabel · ${strings.autoSelectSwitchedCountPrefix}: ${engine.autoSelectSwitchCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (engine.autoSelectLastAction.isNotBlank()) {
+                                    Text(
+                                        text = engine.autoSelectLastAction,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(strings.autoSelectIntervalLabel, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = strings.autoSelectRandomIntervalHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val intervalPresets = listOf(
+                            30 to "~30s (20–40s)",
+                            60 to "~1m (40–80s)",
+                            180 to "~3m (2–4m)",
+                            300 to "~5m (3–7m)",
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            intervalPresets.forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = s.autoSelectIntervalSec == sec,
+                                    onClick = { onUpdateSettings { it.copy(autoSelectIntervalSec = sec) } },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.testTag("auto_select_interval_$sec"),
+                                )
+                            }
+                        }
+
+                        Text(strings.autoSelectThresholdLabel, style = MaterialTheme.typography.labelLarge)
+                        val thresholdPresets = listOf(30, 60, 120)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            thresholdPresets.forEach { ms ->
+                                FilterChip(
+                                    selected = s.autoSelectSwitchThresholdMs == ms,
+                                    onClick = { onUpdateSettings { it.copy(autoSelectSwitchThresholdMs = ms) } },
+                                    label = { Text("$ms ms", maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.testTag("auto_select_threshold_$ms"),
+                                )
+                            }
+                        }
+
+                        SettingToggle(
+                            title = strings.autoSelectFailoverTitle,
+                            subtitle = strings.autoSelectFailoverSubtitle,
+                            checked = s.autoSelectFailoverEnabled,
+                            onCheckedChange = { c -> onUpdateSettings { it.copy(autoSelectFailoverEnabled = c) } },
+                            toggleTestTag = "settings_auto_select_failover_toggle",
+                        )
+                        SettingToggle(
+                            title = strings.autoSelectCurrentGroupTitle,
+                            subtitle = strings.autoSelectCurrentGroupSubtitle,
+                            checked = s.autoSelectScopeCurrentGroup,
+                            onCheckedChange = { c -> onUpdateSettings { it.copy(autoSelectScopeCurrentGroup = c) } },
+                            toggleTestTag = "settings_auto_select_group_toggle",
+                        )
+                        FilledTonalButton(
+                            onClick = onTriggerAutoSelectScan,
+                            enabled = !state.engineState.autoSelectChecking && !state.isTestingAll && state.profiles.isNotEmpty(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_auto_select_scan_now"),
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (state.engineState.autoSelectChecking || state.isTestingAll) {
+                                    strings.autoSelectCheckingLabel
+                                } else {
+                                    strings.autoSelectScanNow
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

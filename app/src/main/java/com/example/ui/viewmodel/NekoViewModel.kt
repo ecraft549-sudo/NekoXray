@@ -18,6 +18,7 @@ import com.example.core.model.XraySettings
 import com.example.core.network.NetworkTester
 import com.example.core.network.TlsProbeResult
 import com.example.core.parser.UriParser
+import com.example.core.vpn.AutoProfileSelector
 import com.example.core.vpn.EngineRuntimeState
 import com.example.core.vpn.TunnelStatus
 import com.example.core.vpn.XrayEngineState
@@ -406,15 +407,85 @@ class NekoViewModel(application: Application) : AndroidViewModel(application) {
             val prev = repo.settingsFlow.first()
             repo.updateSettings(transform)
             val next = repo.settingsFlow.first()
+            val autoSelectChanged = prev.autoSelectEnabled != next.autoSelectEnabled ||
+                prev.autoSelectIntervalSec != next.autoSelectIntervalSec ||
+                prev.autoSelectSwitchThresholdMs != next.autoSelectSwitchThresholdMs ||
+                prev.autoSelectFailoverEnabled != next.autoSelectFailoverEnabled ||
+                prev.autoSelectScopeCurrentGroup != next.autoSelectScopeCurrentGroup
             val prevTunnelRelevant = prev.copy(
                 darkTheme = next.darkTheme,
                 appLanguage = next.appLanguage,
                 trayWidgetEnabled = next.trayWidgetEnabled,
+                autoSelectEnabled = next.autoSelectEnabled,
+                autoSelectIntervalSec = next.autoSelectIntervalSec,
+                autoSelectSwitchThresholdMs = next.autoSelectSwitchThresholdMs,
+                autoSelectFailoverEnabled = next.autoSelectFailoverEnabled,
+                autoSelectScopeCurrentGroup = next.autoSelectScopeCurrentGroup,
             )
             if (prevTunnelRelevant != next) {
                 reloadTunnelIfActive()
+            } else if (autoSelectChanged) {
+                val status = XrayEngineState.state.value.status
+                if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING) {
+                    val app = getApplication<Application>()
+                    runCatching { app.startService(XrayVpnService.buildSyncAutoSelectIntent(app)) }
+                }
             }
             NekoWidgetManager.refreshAll(getApplication())
+        }
+    }
+
+    fun toggleAutoSelect(enabled: Boolean) {
+        updateSettings { it.copy(autoSelectEnabled = enabled) }
+    }
+
+    fun triggerAutoSelectScanNow() {
+        val current = uiState.value
+        val app = getApplication<Application>()
+        if (current.engineState.status == TunnelStatus.CONNECTED) {
+            runCatching { app.startService(XrayVpnService.buildScanAutoSelectNowIntent(app)) }
+            return
+        }
+        viewModelScope.launch {
+            val candidates = AutoProfileSelector.filterCandidates(
+                allProfiles = current.profiles,
+                selectedGroupId = current.selectedGroupId,
+                scopeCurrentGroup = current.settings.autoSelectScopeCurrentGroup,
+            )
+            if (candidates.isEmpty()) {
+                _events.emit("No valid profiles available to scan.")
+                return@launch
+            }
+            val batch = AutoProfileSelector.selectProbeBatch(
+                candidates = candidates,
+                activeProfileId = current.selectedProfileId,
+            )
+            transient.update {
+                it.copy(
+                    isTestingAll = true,
+                    testingProfileIds = it.testingProfileIds + batch.map { p -> p.id },
+                )
+            }
+            val results = batch.map { p ->
+                async {
+                    val (tcp, tls) = repo.testProfileLatency(p)
+                    p to (tls ?: tcp)?.takeIf { ms -> ms > 0 }
+                }
+            }.awaitAll()
+            transient.update {
+                it.copy(
+                    isTestingAll = false,
+                    testingProfileIds = emptySet(),
+                )
+            }
+            val best = results.mapNotNull { (p, ms) -> ms?.let { p to it } }.minByOrNull { it.second }
+            if (best != null) {
+                repo.setSelectedProfileId(best.first.id)
+                NekoWidgetManager.refreshAll(app)
+                _events.emit("Auto-Select: ${best.first.displayTitle()} (${best.second}ms)")
+            } else {
+                _events.emit("Auto-Select: no reachable profile found.")
+            }
         }
     }
 
@@ -491,7 +562,7 @@ class NekoViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val profile = current.activeProfile
+        val profile = resolveInitialProfileForConnect(current)
         if (profile == null) {
             viewModelScope.launch { _events.emit("Create or import an Xray profile first.") }
             return
@@ -513,9 +584,25 @@ class NekoViewModel(application: Application) : AndroidViewModel(application) {
         startTunnelConfirmed()
     }
 
+    private fun resolveInitialProfileForConnect(state: NekoUiState): ProxyProfile? {
+        if (state.settings.autoSelectEnabled) {
+            val picked = AutoProfileSelector.pickBestInitialProfile(
+                allProfiles = state.profiles,
+                preferredProfileId = state.selectedProfileId,
+                selectedGroupId = state.selectedGroupId,
+                scopeCurrentGroup = state.settings.autoSelectScopeCurrentGroup,
+            )
+            if (picked != null) return picked
+        }
+        return state.activeProfile
+    }
+
     fun startTunnelConfirmed(forceProxyOnly: Boolean = false) {
         val current = uiState.value
-        val profile = current.activeProfile ?: return
+        val profile = resolveInitialProfileForConnect(current) ?: return
+        if (current.settings.autoSelectEnabled && profile.id != current.selectedProfileId) {
+            viewModelScope.launch { repo.setSelectedProfileId(profile.id) }
+        }
         startTunnelWith(
             profile = profile,
             settings = current.settings,

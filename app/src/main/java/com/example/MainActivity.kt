@@ -414,6 +414,7 @@ private fun NekoXrayRoot(
                                             route = NekoRoute.AppManager,
                                         )
                                     },
+                                    onTriggerAutoSelectScan = viewModel::triggerAutoSelectScanNow,
                                     onNotice = { msg ->
                                         scope.launch { snackbarHostState.showSnackbar(msg) }
                                     },

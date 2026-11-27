@@ -253,6 +253,11 @@ data class XraySettings(
     val trayWidgetEnabled: Boolean = false,
     val perAppMode: PerAppProxyMode = PerAppProxyMode.ALL,
     val perAppPackages: Set<String> = emptySet(),
+    val autoSelectEnabled: Boolean = false,
+    val autoSelectIntervalSec: Int = 60,
+    val autoSelectSwitchThresholdMs: Int = 60,
+    val autoSelectFailoverEnabled: Boolean = true,
+    val autoSelectScopeCurrentGroup: Boolean = true,
 )
 
 data class ConfigValidationIssue(

@@ -165,6 +165,24 @@ data class AppStrings(
     val allowInsecureGlobalSubtitle: String,
     val aboutDesc: String,
 
+    // Real-Time Auto-Select
+    val autoSelectTitle: String,
+    val autoSelectShortLabel: String,
+    val autoSelectSubtitle: String,
+    val autoSelectCheckingLabel: String,
+    val autoSelectLivePrefix: String,
+    val autoSelectEverySuffix: String,
+    val autoSelectSwitchedCountPrefix: String,
+    val autoSelectIdleHint: String,
+    val autoSelectScanNow: String,
+    val autoSelectIntervalLabel: String,
+    val autoSelectRandomIntervalHint: String,
+    val autoSelectThresholdLabel: String,
+    val autoSelectFailoverTitle: String,
+    val autoSelectFailoverSubtitle: String,
+    val autoSelectCurrentGroupTitle: String,
+    val autoSelectCurrentGroupSubtitle: String,
+
     // Profile Editor & Config Preview & QR
     val newProfileTitle: String,
     val editProfileTitle: String,

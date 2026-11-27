@@ -49,6 +49,11 @@ class SettingsDataStore(private val context: Context) {
         val PER_APP_PACKAGES = stringSetPreferencesKey("per_app_packages")
         val SELECTED_PROFILE_ID = longPreferencesKey("selected_profile_id")
         val SELECTED_GROUP_ID = longPreferencesKey("selected_group_id")
+        val AUTO_SELECT_ENABLED = booleanPreferencesKey("auto_select_enabled")
+        val AUTO_SELECT_INTERVAL_SEC = intPreferencesKey("auto_select_interval_sec")
+        val AUTO_SELECT_SWITCH_THRESHOLD_MS = intPreferencesKey("auto_select_switch_threshold_ms")
+        val AUTO_SELECT_FAILOVER_ENABLED = booleanPreferencesKey("auto_select_failover_enabled")
+        val AUTO_SELECT_SCOPE_CURRENT_GROUP = booleanPreferencesKey("auto_select_scope_current_group")
     }
 
     private fun readSettings(prefs: Preferences): XraySettings = XraySettings(
@@ -84,6 +89,11 @@ class SettingsDataStore(private val context: Context) {
             PerAppProxyMode.valueOf(prefs[Keys.PER_APP_MODE] ?: PerAppProxyMode.ALL.name)
         }.getOrDefault(PerAppProxyMode.ALL),
         perAppPackages = prefs[Keys.PER_APP_PACKAGES] ?: emptySet(),
+        autoSelectEnabled = prefs[Keys.AUTO_SELECT_ENABLED] ?: false,
+        autoSelectIntervalSec = (prefs[Keys.AUTO_SELECT_INTERVAL_SEC] ?: 60).coerceIn(15, 1800),
+        autoSelectSwitchThresholdMs = (prefs[Keys.AUTO_SELECT_SWITCH_THRESHOLD_MS] ?: 60).coerceIn(10, 500),
+        autoSelectFailoverEnabled = prefs[Keys.AUTO_SELECT_FAILOVER_ENABLED] ?: true,
+        autoSelectScopeCurrentGroup = prefs[Keys.AUTO_SELECT_SCOPE_CURRENT_GROUP] ?: true,
     )
 
     val settingsFlow: Flow<XraySettings> = context.nekoDataStore.data.map { prefs ->
@@ -134,6 +144,11 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.TRAY_WIDGET_ENABLED] = updated.trayWidgetEnabled
             prefs[Keys.PER_APP_MODE] = updated.perAppMode.name
             prefs[Keys.PER_APP_PACKAGES] = updated.perAppPackages
+            prefs[Keys.AUTO_SELECT_ENABLED] = updated.autoSelectEnabled
+            prefs[Keys.AUTO_SELECT_INTERVAL_SEC] = updated.autoSelectIntervalSec.coerceIn(15, 1800)
+            prefs[Keys.AUTO_SELECT_SWITCH_THRESHOLD_MS] = updated.autoSelectSwitchThresholdMs.coerceIn(10, 500)
+            prefs[Keys.AUTO_SELECT_FAILOVER_ENABLED] = updated.autoSelectFailoverEnabled
+            prefs[Keys.AUTO_SELECT_SCOPE_CURRENT_GROUP] = updated.autoSelectScopeCurrentGroup
         }
     }
 }
