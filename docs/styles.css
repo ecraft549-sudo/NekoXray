@@ -173,6 +173,7 @@ body {
   border-radius: 13px;
   font-weight: 600;
   text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
   border: 1px solid transparent;
   transition: transform 0.16s ease, box-shadow 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
@@ -195,6 +196,7 @@ body {
 .btn-sm {
   padding: 9px 15px;
   font-size: 0.88rem;
+  flex-shrink: 0;
 }
 
 .btn-lg {
@@ -395,64 +397,85 @@ body {
   display: flex;
   justify-content: center;
   align-items: center;
-  min-height: 460px;
+  min-height: 490px;
+  isolation: isolate;
 }
 
 .banner-backdrop {
   position: absolute;
-  inset: 22px -18px;
+  inset: 22px -12px;
+  z-index: 0;
   border-radius: 26px;
   overflow: hidden;
-  border: 1px solid rgba(56, 189, 248, 0.2);
-  opacity: 0.34;
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  opacity: 0.3;
   transform: rotate(-2deg);
-  filter: saturate(1.15);
+  pointer-events: none;
 }
 
 .banner-backdrop img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: 82% center;
+  filter: blur(2px) saturate(1.15);
+  transform: scale(1.06);
 }
 
 .phone-frame {
   position: relative;
-  width: 264px;
+  z-index: 1;
+  width: 268px;
   border-radius: 34px;
-  padding: 10px;
-  background: linear-gradient(165deg, rgba(56, 189, 248, 0.35), rgba(139, 92, 246, 0.3), rgba(15, 23, 42, 0.95));
+  padding: 9px;
+  background: linear-gradient(165deg, rgba(56, 189, 248, 0.38), rgba(139, 92, 246, 0.32), rgba(15, 23, 42, 0.96));
   box-shadow: var(--shadow), 0 0 65px rgba(56, 189, 248, 0.16);
+}
+
+.phone-screen {
+  border-radius: 25px;
+  overflow: hidden;
+  background: #070b12;
+  display: flex;
+  flex-direction: column;
+}
+
+.phone-notch-bar {
+  height: 22px;
+  background: #070b12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.phone-notch {
+  display: block;
+  width: 56px;
+  height: 9px;
+  border-radius: 999px;
+  background: #131c2d;
+  border: 1px solid rgba(148, 163, 184, 0.16);
 }
 
 .phone-frame img {
   display: block;
   width: 100%;
-  border-radius: 25px;
   background: #070b12;
-}
-
-.phone-notch {
-  position: absolute;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 68px;
-  height: 14px;
-  border-radius: 999px;
-  background: #070b12;
-  z-index: 2;
 }
 
 .floating-card {
   position: absolute;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
   border-radius: 14px;
-  background: rgba(11, 18, 30, 0.9);
+  background: rgba(11, 18, 30, 0.92);
   border: 1px solid var(--border-accent);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
 }
 
@@ -469,13 +492,13 @@ body {
 }
 
 .floating-card-top {
-  top: 26px;
-  right: -4px;
+  top: 20px;
+  right: -8px;
 }
 
 .floating-card-bottom {
-  bottom: 24px;
-  left: -8px;
+  bottom: 20px;
+  left: -10px;
 }
 
 .dot-emerald,
@@ -1100,6 +1123,12 @@ body {
     gap: 36px;
   }
 
+  .hero-visual {
+    width: 100%;
+    max-width: 460px;
+    margin: 0 auto;
+  }
+
   .features-grid,
   .steps-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1115,22 +1144,59 @@ body {
     display: none;
   }
 
+  .header-inner {
+    height: 62px;
+    gap: 10px;
+  }
+
+  .header-actions {
+    gap: 7px;
+    flex-shrink: 0;
+  }
+
+  .lang-select {
+    padding: 6px 8px;
+    font-size: 0.78rem;
+  }
+
+  .btn-icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .header-actions .btn-sm {
+    padding: 7px 11px;
+    font-size: 0.8rem;
+  }
+
   .hero {
-    padding-top: 34px;
+    padding-top: 30px;
   }
 
   .hero-visual {
-    min-height: 390px;
+    flex-direction: column;
+    gap: 12px;
+    min-height: auto;
+    padding: 12px 0 4px;
   }
 
-  .floating-card-top {
-    right: 4px;
-    top: 8px;
+  .banner-backdrop {
+    inset: 28px 0;
+    transform: none;
+    opacity: 0.22;
   }
 
-  .floating-card-bottom {
-    left: 4px;
-    bottom: 8px;
+  .phone-frame {
+    width: min(268px, 84vw);
+  }
+
+  .floating-card {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    width: min(304px, 100%);
   }
 
   .features-grid,
@@ -1144,5 +1210,36 @@ body {
 
   .release-card {
     padding: 18px;
+  }
+}
+
+@media (max-width: 440px) {
+  .brand {
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .brand-mark svg {
+    width: 32px;
+    height: 32px;
+  }
+
+  .brand-text strong {
+    font-size: 0.96rem;
+  }
+
+  .brand-text small {
+    display: none;
+  }
+
+  .lang-select {
+    max-width: 96px;
+    padding: 6px 5px;
+    font-size: 0.74rem;
+  }
+
+  .header-actions .btn-sm {
+    padding: 7px 10px;
+    font-size: 0.76rem;
   }
 }

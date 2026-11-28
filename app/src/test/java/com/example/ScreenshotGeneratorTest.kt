@@ -166,10 +166,22 @@ class ScreenshotGeneratorTest {
                 flow = FlowType.NONE,
                 latencyMs = 54,
             ),
+            ProxyProfile(
+                id = 6L,
+                groupId = 2L,
+                name = "Amsterdam IPv6 · YouTube",
+                protocol = ProxyProtocol.SOCKS5,
+                serverAddress = "nl-v6.example.net",
+                serverPort = 1080,
+                security = SecurityType.NONE,
+                flow = FlowType.NONE,
+                ipv6OnlyProxy = true,
+                latencyMs = 39,
+            ),
         )
         val groups = listOf(
             ProxyGroup(id = 1L, name = "REALITY Nodes", isSubscription = true, subscriptionUrl = "https://sub.example.net/xray"),
-            ProxyGroup(id = 2L, name = "SSH & Backup", isSubscription = false),
+            ProxyGroup(id = 2L, name = "SSH & IPv6", isSubscription = false),
         )
         val rules = listOf(
             RoutingRule(
@@ -214,6 +226,10 @@ class ScreenshotGeneratorTest {
                 ),
                 fragmentEnabled = true,
                 directDnsEnabled = true,
+                autoSelectEnabled = true,
+                autoSelectIntervalSec = 180,
+                autoSelectSwitchThresholdMs = 60,
+                autoSelectFailoverEnabled = true,
             ),
             selectedProfileId = 1L,
             selectedGroupId = 0L,
@@ -228,6 +244,10 @@ class ScreenshotGeneratorTest {
                 activeProtocolLabel = "VLESS · REALITY · TCP",
                 isRealityActive = true,
                 connectedSinceMs = System.currentTimeMillis() - 125_000L,
+                autoSelectActive = true,
+                autoSelectCurrentLatencyMs = 42,
+                autoSelectSwitchCount = 2,
+                autoSelectLastAction = "Auto-selected Frankfurt REALITY · Vision (42ms)",
                 logs = listOf(
                     LogEntry("12:04:01", "INFO", "Xray-core v26.10.31 initialized (libv2ray linked)"),
                     LogEntry("12:04:02", "INFO", "TUN interface 172.19.0.1/30 MTU 1500 established"),
@@ -537,9 +557,10 @@ class ScreenshotGeneratorTest {
         ) {
             val aspect = screenBmp.height.toFloat() / screenBmp.width.toFloat()
             val phoneH = phoneW * aspect
-            val bezel = 12f
+            val topBezelBar = 22f
+            val bezel = 11f
             val outerW = phoneW + bezel * 2
-            val outerH = phoneH + bezel * 2
+            val outerH = phoneH + topBezelBar + bezel * 2
             val outerCorner = 38f
             val innerCorner = 28f
 
@@ -562,37 +583,53 @@ class ScreenshotGeneratorTest {
             }
             canvas.drawRoundRect(outerRect, outerCorner, outerCorner, bodyPaint)
 
-            // Screen clipped to inner rounded rect
-            val innerRect = android.graphics.RectF(-phoneW / 2f, -phoneH / 2f, phoneW / 2f, phoneH / 2f)
+            // Inner screen container (top notch bezel bar + screenshot below it, zero overlap)
+            val innerRect = android.graphics.RectF(
+                -phoneW / 2f,
+                -(phoneH + topBezelBar) / 2f,
+                phoneW / 2f,
+                (phoneH + topBezelBar) / 2f,
+            )
+            val screenRect = android.graphics.RectF(
+                -phoneW / 2f,
+                innerRect.top + topBezelBar,
+                phoneW / 2f,
+                innerRect.bottom,
+            )
             val clipPath = android.graphics.Path().apply {
                 addRoundRect(innerRect, innerCorner, innerCorner, android.graphics.Path.Direction.CW)
             }
             canvas.save()
             canvas.clipPath(clipPath)
+            val screenBgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(alpha, 7, 11, 18)
+            }
+            canvas.drawRect(innerRect, screenBgPaint)
             val bmpPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
                 this.alpha = alpha
             }
             canvas.drawBitmap(
                 screenBmp,
                 android.graphics.Rect(0, 0, screenBmp.width, screenBmp.height),
-                innerRect,
+                screenRect,
                 bmpPaint,
             )
-            canvas.restore()
 
-            // Speaker notch pill at top
-            val notchW = phoneW * 0.30f
-            val notchH = 14f
+            // Speaker notch pill centered inside dedicated topBezelBar above the app UI
+            val notchW = phoneW * 0.24f
+            val notchH = 9f
+            val notchTop = innerRect.top + (topBezelBar - notchH) / 2f
             val notchRect = android.graphics.RectF(
                 -notchW / 2f,
-                -phoneH / 2f + 8f,
+                notchTop,
                 notchW / 2f,
-                -phoneH / 2f + 8f + notchH,
+                notchTop + notchH,
             )
             val notchPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.argb(alpha, 6, 10, 18)
+                color = android.graphics.Color.argb(alpha, 20, 29, 46)
             }
             canvas.drawRoundRect(notchRect, 99f, 99f, notchPaint)
+            canvas.restore()
 
             // Outer glowing border
             val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -707,13 +744,13 @@ class ScreenshotGeneratorTest {
             subtitle = "REALITY · ML-KEM-768 · QUIC",
         )
         drawFloatingCard(
-            x = 1210f,
+            x = 1190f,
             y = 666f,
-            cardW = 345f,
+            cardW = 365f,
             cardH = 66f,
             dotColor = 0xFF38BDF8.toInt(),
-            title = "Wi-Fi ↔ 5G Seamless Handoff",
-            subtitle = "DoH Anti-Spoof · Always-On · Widgets",
+            title = "Auto-Select + IPv6→Proxy",
+            subtitle = "Failover · Proxy Chains · DoH · Widgets",
         )
 
         // 6. Left-column hero copy & branding matching docs/index.html
@@ -802,8 +839,8 @@ class ScreenshotGeneratorTest {
         val descLines = listOf(
             "Native Android VPN & proxy client supporting VLESS REALITY,",
             "Hysteria 2, TUIC v5, XHTTP, ML-KEM-768, SSH SOCKS5/DNS bridge,",
-            "anti-spoofing DoH DNS, smart GeoIP/GeoSite routing,",
-            "and zero-drop Wi-Fi ↔ 5G/LTE network handoff.",
+            "real-time Auto-Select & failover, IPv6-only proxy split mode,",
+            "multi-hop proxy chains, DoH DNS, and smart GeoIP/GeoSite routing.",
         )
         descLines.forEachIndexed { idx, line ->
             canvas.drawText(line, leftX, 396f + idx * 31f, subLinePaint)
@@ -812,8 +849,8 @@ class ScreenshotGeneratorTest {
         // Spec chips grid (matching .spec-chip on website)
         val chipRows = listOf(
             listOf("VLESS · REALITY · XHTTP", "Hysteria 2 · TUIC v5", "SSH · WireGuard · Trojan"),
-            listOf("ML-KEM-768 + pqv", "DoH + Direct DNS", "GeoIP / GeoSite + Apps"),
-            listOf("Wi-Fi ↔ 5G Handoff", "QR v40 (2200+ chars)", "EN · RU · ZH · FA · ES"),
+            listOf("Auto-Select & Failover", "IPv6→Proxy · IPv4 Direct", "Multi-Hop Proxy Chain"),
+            listOf("ML-KEM-768 · DoH DNS", "QR v40 (2200+ chars)", "EN · RU · ZH · FA · ES"),
         )
         val chipTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFE2E8F0.toInt()
