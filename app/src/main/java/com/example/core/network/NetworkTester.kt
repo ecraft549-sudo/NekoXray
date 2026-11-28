@@ -3,6 +3,9 @@ package com.example.core.network
 import android.content.Context
 import com.example.core.model.ProxyProfile
 import com.example.core.parser.UriParser
+import com.example.core.vpn.SocketPfdHolder
+import com.example.core.vpn.SocksDpiConfig
+import com.example.core.vpn.SocksDpiWriter
 import com.example.core.vpn.XrayEngineState
 import com.example.core.vpn.XrayVpnService
 import com.example.core.xray.XrayAssetHelper
@@ -238,6 +241,7 @@ object NetworkTester {
         username: String = "",
         password: String = "",
         timeoutMs: Int = 4500,
+        dpiConfig: SocksDpiConfig? = null,
     ): Socks5ProbeResult = withContext(Dispatchers.IO) {
         val cleanHost = host.trim().removePrefix("[").removeSuffix("]")
         if (cleanHost.isEmpty() || port !in 1..65535) {
@@ -253,10 +257,30 @@ object NetworkTester {
 
         coroutineScope {
             val v4Deferred = async {
-                runSingleSocks5ConnectProbe(cleanHost, port, username, password, atyp = 0x01, addrBytes = ipv4Target, targetPort = 443, timeoutMs = timeoutMs)
+                runSingleSocks5ConnectProbe(
+                    host = cleanHost,
+                    port = port,
+                    username = username,
+                    password = password,
+                    atyp = 0x01,
+                    addrBytes = ipv4Target,
+                    targetPort = 443,
+                    timeoutMs = timeoutMs,
+                    dpiConfig = dpiConfig,
+                )
             }
             val v6Deferred = async {
-                runSingleSocks5ConnectProbe(cleanHost, port, username, password, atyp = 0x04, addrBytes = ipv6Target, targetPort = 443, timeoutMs = timeoutMs)
+                runSingleSocks5ConnectProbe(
+                    host = cleanHost,
+                    port = port,
+                    username = username,
+                    password = password,
+                    atyp = 0x04,
+                    addrBytes = ipv6Target,
+                    targetPort = 443,
+                    timeoutMs = timeoutMs,
+                    dpiConfig = dpiConfig,
+                )
             }
             val v4 = v4Deferred.await()
             val v6 = v6Deferred.await()
@@ -301,85 +325,105 @@ object NetworkTester {
         addrBytes: ByteArray,
         targetPort: Int,
         timeoutMs: Int,
+        dpiConfig: SocksDpiConfig? = null,
     ): SingleSocksProbe {
-        return runCatching {
-            val start = System.nanoTime()
-            Socket().use { sock ->
-                sock.connect(InetSocketAddress(host, port), timeoutMs)
-                sock.soTimeout = timeoutMs
-                val out = sock.getOutputStream()
-                val inp = DataInputStream(sock.getInputStream())
+        val activeDpi = dpiConfig?.takeIf { it.enabled }
+        val pfdHolder = if (activeDpi != null) SocketPfdHolder() else null
+        return try {
+            runCatching {
+                val start = System.nanoTime()
+                Socket().use { sock ->
+                    sock.tcpNoDelay = true
+                    sock.connect(InetSocketAddress(host, port), timeoutMs)
+                    sock.soTimeout = timeoutMs
+                    val out = sock.getOutputStream()
+                    val inp = DataInputStream(sock.getInputStream())
 
-                // 1. Greeting
-                val hasCreds = username.isNotBlank()
-                val greeting = if (hasCreds) {
-                    byteArrayOf(0x05, 0x02, 0x00, 0x02)
-                } else {
-                    byteArrayOf(0x05, 0x01, 0x00)
-                }
-                out.write(greeting)
-                out.flush()
-
-                val ver = inp.readUnsignedByte()
-                val method = inp.readUnsignedByte()
-                if (ver != 0x05) {
-                    return SingleSocksProbe(reachable = true, authOk = false, error = "Not SOCKS5 (ver=$ver)")
-                }
-                if (method == 0xFF) {
-                    return SingleSocksProbe(reachable = true, authOk = false, error = "Auth required / rejected")
-                }
-
-                // 2. RFC 1929 Username/Password auth
-                if (method == 0x02) {
-                    val uBytes = username.toByteArray(Charsets.UTF_8)
-                    val pBytes = password.toByteArray(Charsets.UTF_8)
-                    if (uBytes.size > 255 || pBytes.size > 255) {
-                        return SingleSocksProbe(reachable = true, authOk = false, error = "Credentials too long")
+                    // 1. Greeting
+                    val hasCreds = username.isNotBlank()
+                    val greeting = if (hasCreds) {
+                        byteArrayOf(0x05, 0x02, 0x00, 0x02)
+                    } else {
+                        byteArrayOf(0x05, 0x01, 0x00)
                     }
-                    val authPacket = ByteArray(3 + uBytes.size + pBytes.size)
-                    authPacket[0] = 0x01
-                    authPacket[1] = uBytes.size.toByte()
-                    System.arraycopy(uBytes, 0, authPacket, 2, uBytes.size)
-                    authPacket[2 + uBytes.size] = pBytes.size.toByte()
-                    System.arraycopy(pBytes, 0, authPacket, 3 + uBytes.size, pBytes.size)
-                    out.write(authPacket)
-                    out.flush()
-
-                    val authVer = inp.readUnsignedByte()
-                    val authStatus = inp.readUnsignedByte()
-                    if (authVer != 0x01 || authStatus != 0x00) {
-                        return SingleSocksProbe(reachable = true, authOk = false, error = "Auth failed")
+                    if (activeDpi != null) {
+                        SocksDpiWriter.writeHandshake(sock, out, greeting, activeDpi, pfdHolder)
+                    } else {
+                        out.write(greeting)
+                        out.flush()
                     }
-                } else if (method != 0x00) {
-                    return SingleSocksProbe(reachable = true, authOk = false, error = "Unsupported SOCKS5 auth $method")
+
+                    val ver = inp.readUnsignedByte()
+                    val method = inp.readUnsignedByte()
+                    if (ver != 0x05) {
+                        return SingleSocksProbe(reachable = true, authOk = false, error = "Not SOCKS5 (ver=$ver)")
+                    }
+                    if (method == 0xFF) {
+                        return SingleSocksProbe(reachable = true, authOk = false, error = "Auth required / rejected")
+                    }
+
+                    // 2. RFC 1929 Username/Password auth
+                    if (method == 0x02) {
+                        val uBytes = username.toByteArray(Charsets.UTF_8)
+                        val pBytes = password.toByteArray(Charsets.UTF_8)
+                        if (uBytes.size > 255 || pBytes.size > 255) {
+                            return SingleSocksProbe(reachable = true, authOk = false, error = "Credentials too long")
+                        }
+                        val authPacket = ByteArray(3 + uBytes.size + pBytes.size)
+                        authPacket[0] = 0x01
+                        authPacket[1] = uBytes.size.toByte()
+                        System.arraycopy(uBytes, 0, authPacket, 2, uBytes.size)
+                        authPacket[2 + uBytes.size] = pBytes.size.toByte()
+                        System.arraycopy(pBytes, 0, authPacket, 3 + uBytes.size, pBytes.size)
+                        if (activeDpi != null) {
+                            SocksDpiWriter.writeHandshake(sock, out, authPacket, activeDpi, pfdHolder)
+                        } else {
+                            out.write(authPacket)
+                            out.flush()
+                        }
+
+                        val authVer = inp.readUnsignedByte()
+                        val authStatus = inp.readUnsignedByte()
+                        if (authVer != 0x01 || authStatus != 0x00) {
+                            return SingleSocksProbe(reachable = true, authOk = false, error = "Auth failed")
+                        }
+                    } else if (method != 0x00) {
+                        return SingleSocksProbe(reachable = true, authOk = false, error = "Unsupported SOCKS5 auth $method")
+                    }
+
+                    // 3. CONNECT request
+                    val req = ByteArray(4 + addrBytes.size + 2)
+                    req[0] = 0x05
+                    req[1] = 0x01 // CONNECT
+                    req[2] = 0x00
+                    req[3] = atyp.toByte()
+                    System.arraycopy(addrBytes, 0, req, 4, addrBytes.size)
+                    req[4 + addrBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
+                    req[5 + addrBytes.size] = (targetPort and 0xFF).toByte()
+                    if (activeDpi != null) {
+                        SocksDpiWriter.writeHandshake(sock, out, req, activeDpi, pfdHolder)
+                    } else {
+                        out.write(req)
+                        out.flush()
+                    }
+
+                    val repVer = inp.readUnsignedByte()
+                    val repCode = inp.readUnsignedByte()
+                    inp.readUnsignedByte() // RSV
+                    inp.readUnsignedByte() // ATYP
+                    val elapsed = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+
+                    if (repVer == 0x05 && repCode == 0x00) {
+                        SingleSocksProbe(reachable = true, authOk = true, connected = true, latencyMs = elapsed)
+                    } else {
+                        SingleSocksProbe(reachable = true, authOk = true, connected = false, error = "SOCKS5 reply 0x${repCode.toString(16)}")
+                    }
                 }
-
-                // 3. CONNECT request
-                val req = ByteArray(4 + addrBytes.size + 2)
-                req[0] = 0x05
-                req[1] = 0x01 // CONNECT
-                req[2] = 0x00
-                req[3] = atyp.toByte()
-                System.arraycopy(addrBytes, 0, req, 4, addrBytes.size)
-                req[4 + addrBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
-                req[5 + addrBytes.size] = (targetPort and 0xFF).toByte()
-                out.write(req)
-                out.flush()
-
-                val repVer = inp.readUnsignedByte()
-                val repCode = inp.readUnsignedByte()
-                inp.readUnsignedByte() // RSV
-                inp.readUnsignedByte() // ATYP
-                val elapsed = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
-
-                if (repVer == 0x05 && repCode == 0x00) {
-                    SingleSocksProbe(reachable = true, authOk = true, connected = true, latencyMs = elapsed)
-                } else {
-                    SingleSocksProbe(reachable = true, authOk = true, connected = false, error = "SOCKS5 reply 0x${repCode.toString(16)}")
-                }
+            }.getOrElse { err ->
+                SingleSocksProbe(reachable = false, authOk = false, error = err.message ?: err.javaClass.simpleName)
             }
-        }.getOrElse { err ->
-            SingleSocksProbe(reachable = false, authOk = false, error = err.message ?: err.javaClass.simpleName)
+        } finally {
+            pfdHolder?.closeAfterSocketClosed()
         }
     }
 

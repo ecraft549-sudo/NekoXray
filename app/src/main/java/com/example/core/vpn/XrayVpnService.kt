@@ -419,6 +419,7 @@ class XrayVpnService : VpnService() {
     private var sshTunnelBridge: SshTunnelBridge? = null
     @Volatile
     private var tuicTunnelBridge: TuicTunnelBridge? = null
+    private val socksDpiBridges: MutableSet<SocksDpiBridge> = ConcurrentHashMap.newKeySet()
 
     private data class PhysicalNetworkSnapshot(
         val networkHandle: Long,
@@ -1612,8 +1613,15 @@ class XrayVpnService : VpnService() {
         fallbackConfigJson: String,
     ): String {
         val chain = XrayConfigBuilder.resolveChain(profile, chainProfiles)
-        val bridgeHops = chain.hops.filter {
-            it.protocol == ProxyProtocol.SSH || it.protocol == ProxyProtocol.TUIC
+        val bridgeHops = chain.hops.mapIndexedNotNull { idx, hop ->
+            val needsSocksDpi = hop.protocol == ProxyProtocol.SOCKS5 &&
+                hop.dpiBypassEnabled &&
+                idx == chain.hops.lastIndex
+            if (hop.protocol == ProxyProtocol.SSH || hop.protocol == ProxyProtocol.TUIC || needsSocksDpi) {
+                hop
+            } else {
+                null
+            }
         }
         val loopbackPorts = XrayConfigBuilder.allocateChainLoopbackPorts(chain.hops)
         if (bridgeHops.isEmpty() && loopbackPorts.isEmpty()) {
@@ -1623,6 +1631,7 @@ class XrayVpnService : VpnService() {
         val bridgePorts = mutableMapOf<Long, Int>()
         var primarySshPort = 0
         var primaryTuicPort = 0
+        var primarySocksDpiPort = 0
         for (hop in bridgeHops) {
             when (hop.protocol) {
                 ProxyProtocol.SSH -> {
@@ -1638,6 +1647,13 @@ class XrayVpnService : VpnService() {
                     tuicTunnelBridge = bridge
                     bridgePorts[hop.id] = port
                     if (hop.id == profile.id) primaryTuicPort = port
+                }
+                ProxyProtocol.SOCKS5 -> {
+                    val bridge = SocksDpiBridge(profile = hop, vpnService = this@XrayVpnService)
+                    val port = bridge.start()
+                    socksDpiBridges.add(bridge)
+                    bridgePorts[hop.id] = port
+                    if (hop.id == profile.id) primarySocksDpiPort = port
                 }
                 else -> Unit
             }
@@ -1661,6 +1677,7 @@ class XrayVpnService : VpnService() {
             includeTunInbound = includeTunInbound,
             sshLocalBridgePort = primarySshPort,
             tuicLocalBridgePort = primaryTuicPort,
+            socksLocalBridgePort = primarySocksDpiPort,
             hasGeoIp = geo.hasGeoIp,
             hasGeoSite = geo.hasGeoSite,
             allProfiles = chainProfiles,
@@ -2197,6 +2214,7 @@ class XrayVpnService : VpnService() {
         sshTunnelBridge = null
         runCatching { tuicTunnelBridge?.stop() }
         tuicTunnelBridge = null
+        stopAllSocksDpiBridges()
         closeAllTunDescriptors()
         val ctrl = coreControllerInstance
         coreControllerInstance = null
@@ -2204,6 +2222,14 @@ class XrayVpnService : VpnService() {
             jniControlScope.launch {
                 runCatching { if (ctrl.isRunning) ctrl.stopLoop() }
             }
+        }
+    }
+
+    private fun stopAllSocksDpiBridges() {
+        val snapshot = socksDpiBridges.toList()
+        socksDpiBridges.clear()
+        snapshot.forEach { bridge ->
+            runCatching { bridge.stop() }
         }
     }
 
@@ -2224,6 +2250,7 @@ class XrayVpnService : VpnService() {
         sshTunnelBridge = null
         runCatching { tuicTunnelBridge?.stop() }
         tuicTunnelBridge = null
+        stopAllSocksDpiBridges()
     }
 
     private fun stopTunnel() {

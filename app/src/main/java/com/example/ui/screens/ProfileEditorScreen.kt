@@ -65,6 +65,7 @@ import com.example.core.model.UtlsFingerprint
 import com.example.core.network.NetworkTester
 import com.example.core.network.TlsProbeResult
 import com.example.core.xray.XrayConfigBuilder
+import com.example.ui.components.SocksDpiEditorSection
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.SignalAmber
 import com.example.ui.theme.SignalCrimson
@@ -374,6 +375,12 @@ fun ProfileEditorScreen(
                                 label = { Text(strings.passwordLabel) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (profile.protocol == ProxyProtocol.SOCKS5) {
+                            SocksDpiEditorSection(
+                                profile = profile,
+                                onProfileChange = { profile = it },
                             )
                         }
                     }

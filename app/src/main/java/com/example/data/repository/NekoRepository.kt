@@ -13,6 +13,8 @@ import com.example.core.model.TransportType
 import com.example.core.model.XraySettings
 import com.example.core.network.NetworkTester
 import com.example.core.parser.UriParser
+import com.example.core.vpn.SocksDpiBridge
+import com.example.core.vpn.SocksDpiConfig
 import com.example.core.vpn.SshTunnelBridge
 import com.example.core.vpn.TuicTunnelBridge
 import com.example.core.vpn.TunnelStatus
@@ -206,10 +208,11 @@ class NekoRepository(
                 val chain = XrayConfigBuilder.resolveChain(profile, allProfiles)
                 val tempSshBridges = mutableListOf<SshTunnelBridge>()
                 val tempTuicBridges = mutableListOf<TuicTunnelBridge>()
+                val tempSocksDpiBridges = mutableListOf<SocksDpiBridge>()
                 val bridgePorts = mutableMapOf<Long, Int>()
                 try {
                     withContext(Dispatchers.IO) {
-                        for (hop in chain.hops) {
+                        chain.hops.forEachIndexed { idx, hop ->
                             when (hop.protocol) {
                                 ProxyProtocol.SSH -> {
                                     val bridge = SshTunnelBridge(profile = hop, vpnService = activeVpn)
@@ -222,6 +225,14 @@ class NekoRepository(
                                     val port = bridge.start()
                                     tempTuicBridges.add(bridge)
                                     bridgePorts[hop.id] = port
+                                }
+                                ProxyProtocol.SOCKS5 -> {
+                                    if (hop.dpiBypassEnabled && idx == chain.hops.lastIndex) {
+                                        val bridge = SocksDpiBridge(profile = hop, vpnService = activeVpn)
+                                        val port = bridge.start()
+                                        tempSocksDpiBridges.add(bridge)
+                                        bridgePorts[hop.id] = port
+                                    }
                                 }
                                 else -> Unit
                             }
@@ -254,6 +265,7 @@ class NekoRepository(
                         includeTunInbound = false,
                         sshLocalBridgePort = bridgePorts[profile.id] ?: 0,
                         tuicLocalBridgePort = bridgePorts[profile.id] ?: 0,
+                        socksLocalBridgePort = bridgePorts[profile.id] ?: 0,
                         hasGeoIp = geo.hasGeoIp,
                         hasGeoSite = geo.hasGeoSite,
                         allProfiles = resolvedHops,
@@ -276,6 +288,7 @@ class NekoRepository(
                     withContext(Dispatchers.IO) {
                         tempSshBridges.forEach { runCatching { it.stop() } }
                         tempTuicBridges.forEach { runCatching { it.stop() } }
+                        tempSocksDpiBridges.forEach { runCatching { it.stop() } }
                     }
                 }
             } else {
@@ -317,12 +330,14 @@ class NekoRepository(
             return tcpMs to sshMs
         }
         if (profile.protocol == ProxyProtocol.SOCKS5) {
+            val dpiConfig = if (profile.dpiBypassEnabled) SocksDpiConfig.fromProfile(profile) else null
             val probe = if (tcpMs != null) {
                 NetworkTester.probeSocks5Proxy(
                     host = profile.serverAddress,
                     port = profile.serverPort,
                     username = profile.username,
                     password = profile.password,
+                    dpiConfig = dpiConfig,
                 )
             } else {
                 null
@@ -333,6 +348,7 @@ class NekoRepository(
                 XrayEngineState.appendLog(
                     if (probe.authOk && (probe.ipv4Exit || probe.ipv6Exit)) "INFO" else "WARN",
                     "SOCKS5 probe '${profile.displayTitle()}' (${profile.serverAddress}:${profile.serverPort}): $label" +
+                        (if (profile.dpiBypassEnabled) " [DPI:${profile.dpiPreset}]" else "") +
                         (probe.latencyMs?.let { " · ${it}ms" } ?: ""),
                 )
                 if (!probe.authOk) {
@@ -358,17 +374,36 @@ class NekoRepository(
                     domainStrategy = "AsIs",
                     bypassLan = false,
                 )
-                val configJson = XrayConfigBuilder.buildConfigJson(
-                    profile = resolvedProfile,
-                    settings = testSettings,
-                    rules = emptyList(),
-                    includeTunInbound = false,
-                    hasGeoIp = geo.hasGeoIp,
-                    hasGeoSite = geo.hasGeoSite,
-                    allProfiles = allProfiles,
-                    applyIpv6OnlySplitRouting = false,
-                )
-                NetworkTester.testXrayOutboundDelay(ctx, configJson)
+                val tempDpiBridge = if (resolvedProfile.dpiBypassEnabled) {
+                    withContext(Dispatchers.IO) {
+                        SocksDpiBridge(profile = resolvedProfile, vpnService = activeVpn)
+                    }
+                } else {
+                    null
+                }
+                try {
+                    val tempDpiPort = if (tempDpiBridge != null) {
+                        withContext(Dispatchers.IO) { tempDpiBridge.start() }
+                    } else {
+                        0
+                    }
+                    val configJson = XrayConfigBuilder.buildConfigJson(
+                        profile = resolvedProfile,
+                        settings = testSettings,
+                        rules = emptyList(),
+                        includeTunInbound = false,
+                        socksLocalBridgePort = tempDpiPort,
+                        hasGeoIp = geo.hasGeoIp,
+                        hasGeoSite = geo.hasGeoSite,
+                        allProfiles = allProfiles,
+                        applyIpv6OnlySplitRouting = false,
+                    )
+                    NetworkTester.testXrayOutboundDelay(ctx, configJson)
+                } finally {
+                    if (tempDpiBridge != null) {
+                        withContext(Dispatchers.IO) { runCatching { tempDpiBridge.stop() } }
+                    }
+                }
             } else {
                 null
             }

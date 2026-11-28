@@ -159,6 +159,7 @@ object XrayConfigBuilder {
         includeTunInbound: Boolean = settings.serviceMode == ServiceMode.VPN,
         sshLocalBridgePort: Int = 0,
         tuicLocalBridgePort: Int = 0,
+        socksLocalBridgePort: Int = 0,
         hasGeoIp: Boolean = true,
         hasGeoSite: Boolean = true,
         allProfiles: List<ProxyProfile> = emptyList(),
@@ -394,6 +395,7 @@ object XrayConfigBuilder {
                     val upstreamIsWireGuard = nextHopIdx < hops.size && hops[nextHopIdx].protocol == ProxyProtocol.WIREGUARD
                     val hopSshPort = chainBridgePorts[hop.id] ?: if (idx == 0) sshLocalBridgePort else 0
                     val hopTuicPort = chainBridgePorts[hop.id] ?: if (idx == 0) tuicLocalBridgePort else 0
+                    val hopSocksPort = chainBridgePorts[hop.id] ?: if (idx == 0) socksLocalBridgePort else 0
                     add(
                         buildOutbound(
                             profile = hop,
@@ -404,6 +406,7 @@ object XrayConfigBuilder {
                             upstreamIsWireGuard = upstreamIsWireGuard,
                             sshLocalBridgePort = hopSshPort,
                             tuicLocalBridgePort = hopTuicPort,
+                            socksLocalBridgePort = hopSocksPort,
                             hopIndex = idx,
                         )
                     )
@@ -630,6 +633,7 @@ object XrayConfigBuilder {
         upstreamIsWireGuard: Boolean = false,
         sshLocalBridgePort: Int = 0,
         tuicLocalBridgePort: Int = 0,
+        socksLocalBridgePort: Int = 0,
         hopIndex: Int = 0,
     ): JsonObject {
         val effectiveDomainStrategy = if (dialerProxyTag != null && !upstreamIsWireGuard) {
@@ -733,12 +737,15 @@ object XrayConfigBuilder {
                 }
 
                 ProxyProtocol.SOCKS5 -> {
+                    val useLocalDpiBridge = profile.dpiBypassEnabled &&
+                        socksLocalBridgePort in 1..65535 &&
+                        dialerProxyTag == null
                     put("protocol", "socks")
                     putJsonObject("settings") {
                         putJsonArray("servers") {
                             addJsonObject {
-                                put("address", profile.serverAddress)
-                                put("port", profile.serverPort)
+                                put("address", if (useLocalDpiBridge) "127.0.0.1" else profile.serverAddress)
+                                put("port", if (useLocalDpiBridge) socksLocalBridgePort else profile.serverPort)
                                 if (profile.username.isNotBlank()) {
                                     putJsonArray("users") {
                                         addJsonObject {
@@ -1328,6 +1335,20 @@ object XrayConfigBuilder {
             }
             if (profile.flow != FlowType.NONE && profile.transport != TransportType.TCP) {
                 issues += ConfigValidationIssue(false, "XTLS Vision flow is only valid with TCP/Raw transport; Xray ignores or rejects it on ${profile.transport.displayName}.")
+            }
+        }
+        if (profile.protocol == ProxyProtocol.SOCKS5 && profile.dpiBypassEnabled) {
+            if (profile.splitDelayMs !in 0..50) {
+                issues += ConfigValidationIssue(true, "SOCKS5 DPI split delay must be between 0 and 50 ms.")
+            }
+            if (profile.sniChunkSize !in 1..32) {
+                issues += ConfigValidationIssue(true, "SOCKS5 DPI SNI chunk size must be between 1 and 32 bytes.")
+            }
+            if (profile.desyncTtl !in 0..64) {
+                issues += ConfigValidationIssue(true, "SOCKS5 DPI low TTL must be between 0 and 64.")
+            }
+            if (profile.desyncMethod.equals("low_ttl", ignoreCase = true) && profile.desyncTtl <= 0) {
+                issues += ConfigValidationIssue(false, "Low-TTL desync selected with TTL=0; set TTL 1..64 or it will fall back to split.")
             }
         }
         return issues

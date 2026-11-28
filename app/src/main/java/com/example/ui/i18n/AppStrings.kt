@@ -232,6 +232,30 @@ interface AppStrings {
     val ipv6OnlyProxySubtitle: String
     val ipv6OnlyProxyActiveSummary: String
     val ipv6OnlyProxyBadge: String
+    val socksDpiSectionTitle: String
+    val socksDpiEnableTitle: String
+    val socksDpiLocalOnlyHint: String
+    val socksDpiPresetLabel: String
+    val socksDpiPresetLight: String
+    val socksDpiPresetSniSplit: String
+    val socksDpiPresetOob: String
+    val socksDpiPresetLowTtl: String
+    val socksDpiPresetCustom: String
+    val socksDpiSplitHandshakeTitle: String
+    val socksDpiSplitHandshakeSubtitle: String
+    val socksDpiHandshakePosLabel: String
+    val socksDpiSplitDelayLabel: String
+    val socksDpiSplitSniTitle: String
+    val socksDpiSplitSniSubtitle: String
+    val socksDpiSniChunkLabel: String
+    val socksDpiDesyncMethodLabel: String
+    val socksDpiDesyncSplit: String
+    val socksDpiDesyncOob: String
+    val socksDpiDesyncLowTtl: String
+    val socksDpiTtlLabel: String
+    val socksDpiTestBtn: String
+    val socksDpiTestingLabel: String
+    val socksDpiBadge: String
     val validationChecksTitle: String
     val saveProfileBtn: String
     val validConfigBanner: String

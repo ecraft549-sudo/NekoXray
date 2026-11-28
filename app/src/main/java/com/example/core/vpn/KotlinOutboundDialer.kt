@@ -274,29 +274,86 @@ class KotlinOutboundDialer(
 
     private fun dialSocks5(targetHost: String, targetPort: Int): Socket {
         val sock = openProtectedSocket(profile.serverAddress, profile.serverPort)
-        val inp = sock.getInputStream()
-        val out = sock.getOutputStream()
-        out.write(byteArrayOf(0x05, 0x01, 0x00))
-        out.flush()
-        inp.read()
-        inp.read()
-        val req = ByteArrayOutputStream(32)
-        req.write(byteArrayOf(0x05, 0x01, 0x00))
-        writeSocksAddress(req, targetHost)
-        req.write((targetPort shr 8) and 0xFF)
-        req.write(targetPort and 0xFF)
-        out.write(req.toByteArray())
-        out.flush()
-        val head = ByteArray(4)
-        readFully(inp, head)
-        val skip = when (head[3].toInt() and 0xFF) {
-            0x01 -> 4 + 2
-            0x03 -> (inp.read() and 0xFF) + 2
-            0x04 -> 16 + 2
-            else -> 6
+        val dpiConfig = SocksDpiConfig.fromProfile(profile)
+        val pfdHolder = if (dpiConfig.enabled) SocketPfdHolder() else null
+        try {
+            val inp = sock.getInputStream()
+            val out = sock.getOutputStream()
+            val hasAuth = profile.username.isNotBlank()
+            val greeting = if (hasAuth) {
+                byteArrayOf(0x05, 0x02, 0x00, 0x02)
+            } else {
+                byteArrayOf(0x05, 0x01, 0x00)
+            }
+            if (dpiConfig.enabled) {
+                SocksDpiWriter.writeHandshake(sock, out, greeting, dpiConfig, pfdHolder)
+            } else {
+                out.write(greeting)
+                out.flush()
+            }
+
+            val ver = inp.read()
+            val method = inp.read()
+            if (ver != 0x05 || method == 0xFF) {
+                error("SOCKS5 greeting rejected (ver=$ver, method=$method)")
+            }
+            if (method == 0x02) {
+                val uBytes = profile.username.toByteArray(Charsets.UTF_8)
+                val pBytes = profile.password.toByteArray(Charsets.UTF_8)
+                val authPkt = ByteArray(3 + uBytes.size + pBytes.size)
+                authPkt[0] = 0x01
+                authPkt[1] = uBytes.size.toByte()
+                System.arraycopy(uBytes, 0, authPkt, 2, uBytes.size)
+                authPkt[2 + uBytes.size] = pBytes.size.toByte()
+                System.arraycopy(pBytes, 0, authPkt, 3 + uBytes.size, pBytes.size)
+                if (dpiConfig.enabled) {
+                    SocksDpiWriter.writeHandshake(sock, out, authPkt, dpiConfig, pfdHolder)
+                } else {
+                    out.write(authPkt)
+                    out.flush()
+                }
+                val authVer = inp.read()
+                val authStatus = inp.read()
+                if (authVer != 0x01 || authStatus != 0x00) {
+                    error("SOCKS5 authentication failed")
+                }
+            }
+
+            val req = ByteArrayOutputStream(32)
+            req.write(byteArrayOf(0x05, 0x01, 0x00))
+            writeSocksAddress(req, targetHost)
+            req.write((targetPort shr 8) and 0xFF)
+            req.write(targetPort and 0xFF)
+            val reqBytes = req.toByteArray()
+            if (dpiConfig.enabled) {
+                SocksDpiWriter.writeHandshake(sock, out, reqBytes, dpiConfig, pfdHolder)
+            } else {
+                out.write(reqBytes)
+                out.flush()
+            }
+
+            val head = ByteArray(4)
+            readFully(inp, head)
+            if (head[0].toInt() != 0x05 || head[1].toInt() != 0x00) {
+                error("SOCKS5 CONNECT failed (rep=${head[1].toInt() and 0xFF})")
+            }
+            val skip = when (head[3].toInt() and 0xFF) {
+                0x01 -> 4 + 2
+                0x03 -> (inp.read() and 0xFF) + 2
+                0x04 -> 16 + 2
+                else -> 6
+            }
+            readFully(inp, ByteArray(skip))
+            return if (dpiConfig.enabled && dpiConfig.splitInnerSni) {
+                SocksDpiFirstPacketSocket(sock, dpiConfig, pfdHolder ?: SocketPfdHolder())
+            } else {
+                sock
+            }
+        } catch (t: Throwable) {
+            runCatching { sock.close() }
+            pfdHolder?.closeAfterSocketClosed()
+            throw t
         }
-        readFully(inp, ByteArray(skip))
-        return sock
     }
 
     private fun dialHttpConnect(targetHost: String, targetPort: Int): Socket {
@@ -448,6 +505,45 @@ private class VlessResponseStrippingSocket(
     override fun getInputStream(): InputStream = wrappedInput
     override fun getOutputStream(): OutputStream = delegate.getOutputStream()
     override fun close() = delegate.close()
+    override fun isClosed(): Boolean = delegate.isClosed
+    override fun isConnected(): Boolean = delegate.isConnected
+}
+
+private class SocksDpiFirstPacketSocket(
+    private val delegate: Socket,
+    private val dpiConfig: SocksDpiConfig,
+    private val pfdHolder: SocketPfdHolder,
+) : Socket() {
+    private val firstWriteHandled = AtomicBoolean(false)
+
+    private val wrappedOutput = object : OutputStream() {
+        private val raw = delegate.getOutputStream()
+
+        override fun write(b: Int) {
+            firstWriteHandled.set(true)
+            raw.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            if (firstWriteHandled.compareAndSet(false, true) && len >= 6 && b[off].toInt() == 0x16) {
+                val slice = b.copyOfRange(off, off + len)
+                SocksDpiWriter.writeInnerPayload(delegate, raw, slice, dpiConfig, pfdHolder)
+            } else {
+                raw.write(b, off, len)
+            }
+        }
+
+        override fun flush() = raw.flush()
+        override fun close() = raw.close()
+    }
+
+    override fun getInputStream(): InputStream = delegate.getInputStream()
+    override fun getOutputStream(): OutputStream = wrappedOutput
+    override fun close() {
+        runCatching { delegate.close() }
+        pfdHolder.closeAfterSocketClosed()
+    }
     override fun isClosed(): Boolean = delegate.isClosed
     override fun isConnected(): Boolean = delegate.isConnected
 }

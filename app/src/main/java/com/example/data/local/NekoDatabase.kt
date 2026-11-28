@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroupEntity::class,
         RoutingRuleEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class NekoDatabase : RoomDatabase() {
@@ -69,6 +69,20 @@ abstract class NekoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN dpiBypassEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN dpiPreset TEXT NOT NULL DEFAULT 'light'")
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN splitHandshake INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN handshakeSplitPos TEXT NOT NULL DEFAULT '1,2'")
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN splitDelayMs INTEGER NOT NULL DEFAULT 2")
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN splitInnerSni INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN sniChunkSize INTEGER NOT NULL DEFAULT 2")
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN desyncMethod TEXT NOT NULL DEFAULT 'split'")
+                db.execSQL("ALTER TABLE proxy_profiles ADD COLUMN desyncTtl INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: NekoDatabase? = null
 
@@ -78,8 +92,14 @@ abstract class NekoDatabase : RoomDatabase() {
                     context.applicationContext,
                     NekoDatabase::class.java,
                     "nekoxray.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                ).addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                )
                     .build()
                     .also { INSTANCE = it }
             }

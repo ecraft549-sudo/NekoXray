@@ -1780,13 +1780,13 @@ class XrayRealityTest {
         assertTrue(tuicRound.tuicDisableSni)
         assertEquals(12000, tuicRound.tuicHeartbeatIntervalMs)
 
-        // Verify Room in-memory DB opens at version 6 cleanly
+        // Verify Room in-memory DB opens at version 7 cleanly
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val db = androidx.room.Room.inMemoryDatabaseBuilder(ctx, com.example.data.local.NekoDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         try {
-            assertEquals(6, db.openHelper.readableDatabase.version)
+            assertEquals(7, db.openHelper.readableDatabase.version)
             val insertedHy2Id = kotlinx.coroutines.runBlocking {
                 db.profileDao().insert(com.example.data.local.ProfileEntity.fromDomain(hy2))
             }
@@ -1794,6 +1794,36 @@ class XrayRealityTest {
             assertNotNull(loaded)
             assertEquals("salamander", loaded!!.hy2Obfs)
             assertEquals("30000-35000", loaded.hy2Ports)
+
+            val socksDpi = com.example.core.model.ProxyProfile(
+                name = "SOCKS DPI DB",
+                protocol = ProxyProtocol.SOCKS5,
+                serverAddress = "198.51.100.77",
+                serverPort = 1080,
+                username = "u",
+                password = "p",
+                dpiBypassEnabled = true,
+                dpiPreset = com.example.core.model.SocksDpiPresets.CUSTOM,
+                splitHandshake = true,
+                handshakeSplitPos = "1,3",
+                splitDelayMs = 4,
+                splitInnerSni = true,
+                sniChunkSize = 6,
+                desyncMethod = com.example.core.model.SocksDpiDesync.LOW_TTL,
+                desyncTtl = 7,
+            )
+            val insertedSocksId = kotlinx.coroutines.runBlocking {
+                db.profileDao().insert(com.example.data.local.ProfileEntity.fromDomain(socksDpi))
+            }
+            val loadedSocks = kotlinx.coroutines.runBlocking { db.profileDao().getById(insertedSocksId) }?.toDomain()
+            assertNotNull(loadedSocks)
+            assertTrue(loadedSocks!!.dpiBypassEnabled)
+            assertEquals("custom", loadedSocks.dpiPreset)
+            assertEquals("1,3", loadedSocks.handshakeSplitPos)
+            assertEquals(4, loadedSocks.splitDelayMs)
+            assertEquals(6, loadedSocks.sniChunkSize)
+            assertEquals("low_ttl", loadedSocks.desyncMethod)
+            assertEquals(7, loadedSocks.desyncTtl)
         } finally {
             db.close()
         }

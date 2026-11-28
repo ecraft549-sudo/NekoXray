@@ -182,6 +182,17 @@ data class ProxyProfile(
     // IPv6-Only Proxy split routing: prioritize IPv6 via proxy, route IPv4-only sites direct
     val ipv6OnlyProxy: Boolean = false,
 
+    // Per-profile SOCKS5 DPI/TSPU protection (strictly client-side user-space, no server changes)
+    val dpiBypassEnabled: Boolean = false,
+    val dpiPreset: String = SocksDpiPresets.LIGHT,
+    val splitHandshake: Boolean = true,
+    val handshakeSplitPos: String = "1,2",
+    val splitDelayMs: Int = 2,
+    val splitInnerSni: Boolean = true,
+    val sniChunkSize: Int = 2,
+    val desyncMethod: String = SocksDpiDesync.SPLIT,
+    val desyncTtl: Int = 0,
+
     // Custom Raw Xray Config JSON
     val customConfigJson: String = "",
 
@@ -196,6 +207,85 @@ data class ProxyProfile(
 
     fun displayTitle(): String = name.ifBlank {
         if (serverAddress.isNotBlank()) "$serverAddress:$serverPort" else protocol.displayName
+    }
+
+    fun applySocksDpiPreset(preset: String): ProxyProfile = SocksDpiPresets.apply(this, preset)
+}
+
+object SocksDpiDesync {
+    const val SPLIT = "split"
+    const val OOB = "oob"
+    const val LOW_TTL = "low_ttl"
+
+    val all: List<String> = listOf(SPLIT, OOB, LOW_TTL)
+
+    fun normalize(raw: String): String = when (raw.trim().lowercase()) {
+        OOB -> OOB
+        LOW_TTL -> LOW_TTL
+        else -> SPLIT
+    }
+}
+
+object SocksDpiPresets {
+    const val LIGHT = "light"
+    const val SNI_SPLIT = "sni_split"
+    const val OOB = "oob"
+    const val LOW_TTL = "low_ttl"
+    const val CUSTOM = "custom"
+
+    val all: List<String> = listOf(LIGHT, SNI_SPLIT, OOB, LOW_TTL, CUSTOM)
+
+    fun normalize(raw: String): String = when (raw.trim().lowercase()) {
+        LIGHT -> LIGHT
+        SNI_SPLIT -> SNI_SPLIT
+        OOB -> OOB
+        LOW_TTL -> LOW_TTL
+        CUSTOM -> CUSTOM
+        else -> LIGHT
+    }
+
+    fun apply(profile: ProxyProfile, preset: String): ProxyProfile = when (normalize(preset)) {
+        LIGHT -> profile.copy(
+            dpiPreset = LIGHT,
+            splitHandshake = true,
+            handshakeSplitPos = "1,2",
+            splitDelayMs = 2,
+            splitInnerSni = false,
+            sniChunkSize = 2,
+            desyncMethod = SocksDpiDesync.SPLIT,
+            desyncTtl = 0,
+        )
+        SNI_SPLIT -> profile.copy(
+            dpiPreset = SNI_SPLIT,
+            splitHandshake = true,
+            handshakeSplitPos = "1,2",
+            splitDelayMs = 2,
+            splitInnerSni = true,
+            sniChunkSize = 2,
+            desyncMethod = SocksDpiDesync.SPLIT,
+            desyncTtl = 0,
+        )
+        OOB -> profile.copy(
+            dpiPreset = OOB,
+            splitHandshake = true,
+            handshakeSplitPos = "1,2",
+            splitDelayMs = 2,
+            splitInnerSni = true,
+            sniChunkSize = 2,
+            desyncMethod = SocksDpiDesync.OOB,
+            desyncTtl = 0,
+        )
+        LOW_TTL -> profile.copy(
+            dpiPreset = LOW_TTL,
+            splitHandshake = true,
+            handshakeSplitPos = "1,2",
+            splitDelayMs = 2,
+            splitInnerSni = true,
+            sniChunkSize = 2,
+            desyncMethod = SocksDpiDesync.LOW_TTL,
+            desyncTtl = 5,
+        )
+        else -> profile.copy(dpiPreset = CUSTOM)
     }
 }
 

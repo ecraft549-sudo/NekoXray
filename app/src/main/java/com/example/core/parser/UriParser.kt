@@ -413,7 +413,11 @@ object UriParser {
             else -> "" to ""
         }
         val name = uri.fragment?.let { urlDecode(it) }.orEmpty()
-        return ProxyProfile(
+        val dpiEnabled = uri.getQueryParameter("dpi")
+            ?.let { it == "1" || it.equals("true", ignoreCase = true) } ?: false
+        val dpiPresetRaw = uri.getQueryParameter("dpiPreset")
+        val dpiPreset = com.example.core.model.SocksDpiPresets.normalize(dpiPresetRaw ?: com.example.core.model.SocksDpiPresets.LIGHT)
+        val baseProfile = ProxyProfile(
             groupId = groupId,
             name = name.ifBlank { "$host:$port" },
             protocol = ProxyProtocol.SOCKS5,
@@ -424,6 +428,37 @@ object UriParser {
             security = SecurityType.NONE,
             transport = TransportType.TCP,
             flow = FlowType.NONE,
+            dpiBypassEnabled = dpiEnabled,
+        )
+        if (!dpiEnabled) return baseProfile
+
+        val withPreset = if (dpiPresetRaw != null && dpiPreset != com.example.core.model.SocksDpiPresets.CUSTOM) {
+            baseProfile.applySocksDpiPreset(dpiPreset)
+        } else {
+            baseProfile.copy(dpiPreset = dpiPreset)
+        }
+        return withPreset.copy(
+            splitHandshake = uri.getQueryParameter("splitHs")
+                ?.let { it == "1" || it.equals("true", ignoreCase = true) }
+                ?: withPreset.splitHandshake,
+            handshakeSplitPos = uri.getQueryParameter("hsPos")
+                ?.takeIf { it.isNotBlank() }
+                ?: withPreset.handshakeSplitPos,
+            splitDelayMs = uri.getQueryParameter("dpiDelay")
+                ?.toIntOrNull()?.coerceIn(0, 50)
+                ?: withPreset.splitDelayMs,
+            splitInnerSni = uri.getQueryParameter("splitSni")
+                ?.let { it == "1" || it.equals("true", ignoreCase = true) }
+                ?: withPreset.splitInnerSni,
+            sniChunkSize = uri.getQueryParameter("sniChunk")
+                ?.toIntOrNull()?.coerceIn(1, 32)
+                ?: withPreset.sniChunkSize,
+            desyncMethod = uri.getQueryParameter("desync")
+                ?.let { com.example.core.model.SocksDpiDesync.normalize(it) }
+                ?: withPreset.desyncMethod,
+            desyncTtl = uri.getQueryParameter("ttl")
+                ?.toIntOrNull()?.coerceIn(0, 64)
+                ?: withPreset.desyncTtl,
         )
     }
 
@@ -691,8 +726,30 @@ object UriParser {
                 } else {
                     profile.serverAddress
                 }
+                val query = if (profile.dpiBypassEnabled) {
+                    val params = linkedMapOf<String, String>()
+                    params["dpi"] = "1"
+                    val normPreset = com.example.core.model.SocksDpiPresets.normalize(profile.dpiPreset)
+                    params["dpiPreset"] = normPreset
+                    if (normPreset == com.example.core.model.SocksDpiPresets.CUSTOM) {
+                        params["splitHs"] = if (profile.splitHandshake) "1" else "0"
+                        if (profile.handshakeSplitPos.isNotBlank()) {
+                            params["hsPos"] = profile.handshakeSplitPos.trim()
+                        }
+                        params["dpiDelay"] = profile.splitDelayMs.coerceIn(0, 50).toString()
+                        params["splitSni"] = if (profile.splitInnerSni) "1" else "0"
+                        params["sniChunk"] = profile.sniChunkSize.coerceIn(1, 32).toString()
+                        params["desync"] = com.example.core.model.SocksDpiDesync.normalize(profile.desyncMethod)
+                        if (profile.desyncTtl > 0) {
+                            params["ttl"] = profile.desyncTtl.coerceIn(0, 64).toString()
+                        }
+                    }
+                    "?" + params.entries.joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
+                } else {
+                    ""
+                }
                 val label = if (profile.name.isNotBlank()) "#${urlEncode(profile.name)}" else ""
-                "socks://$auth$hostPart:${profile.serverPort}$label"
+                "socks://$auth$hostPart:${profile.serverPort}$query$label"
             }
             ProxyProtocol.HTTP -> {
                 val scheme = if (profile.security == SecurityType.TLS) "https" else "http"

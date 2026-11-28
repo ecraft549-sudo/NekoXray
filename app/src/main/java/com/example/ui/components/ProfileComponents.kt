@@ -351,6 +351,32 @@ fun ProxyProfileCard(
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        if (profile.dpiBypassEnabled) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.testTag("profile_dpi_badge_${profile.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Shield,
+                                        contentDescription = strings.socksDpiSectionTitle,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = strings.socksDpiBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
                     }
                     ProxyProtocol.WIREGUARD -> {
                         TagPill(
