@@ -248,5 +248,125 @@ class AutoProfileSelectorTest {
         assertTrue(tickSamples.all { it in 12_000L..18_000L })
         assertTrue(tickSamples.toSet().size > 1)
     }
+
+    @Test
+    fun `nextLoopSleepMs lands accurately on A-B deadline without overshoot and converges to target mean`() {
+        val presets = listOf(30, 60, 180, 300)
+        val rng = kotlin.random.Random(1337)
+
+        for (meanSec in presets) {
+            val range = AutoProfileSelector.intervalRangeSeconds(meanSec)
+            val minMs = range.first * 1000L
+            val maxMs = range.last * 1000L
+            val observedDurations = mutableListOf<Long>()
+            var clockMs = 10_000L
+
+            repeat(300) {
+                val rolledIntervalMs = AutoProfileSelector.nextRandomizedIntervalMs(meanSec, rng)
+                val cycleStartMs = clockMs
+                val deadlineMs = cycleStartMs + rolledIntervalMs
+
+                var safetyTicks = 0
+                while (!AutoProfileSelector.isFullScanDue(clockMs, deadlineMs)) {
+                    val sleepMs = AutoProfileSelector.nextLoopSleepMs(
+                        nowElapsedMs = clockMs,
+                        nextFullScanAtMs = deadlineMs,
+                        fullIntervalMs = rolledIntervalMs,
+                        consecutiveActiveFailures = 0,
+                        failoverEnabled = true,
+                        random = rng,
+                    )
+                    assertTrue("Sleep must be positive before deadline", sleepMs > 0L)
+                    clockMs += sleepMs
+                    // Simulate realistic active tunnel health probe duration (100..400ms)
+                    clockMs += rng.nextLong(100L, 401L)
+                    safetyTicks++
+                    assertTrue("Too many health ticks in single cycle ($safetyTicks)", safetyTicks < 60)
+                }
+
+                val actualElapsedMs = clockMs - cycleStartMs
+                // Actual scan time must stay strictly within [A, B + single probe time] — never overshooting by +12..18s
+                assertTrue(
+                    "Mean ${meanSec}s cycle fired too early: ${actualElapsedMs}ms < ${minMs}ms",
+                    actualElapsedMs >= minMs,
+                )
+                assertTrue(
+                    "Mean ${meanSec}s cycle overshot upper bound B=${maxMs}ms: actual=${actualElapsedMs}ms",
+                    actualElapsedMs <= maxMs + 500L,
+                )
+                observedDurations.add(actualElapsedMs)
+            }
+
+            val empiricalMeanSec = observedDurations.average() / 1000.0
+            val toleranceSec = meanSec * 0.08
+            assertTrue(
+                "Empirical mean ${"%.2f".format(empiricalMeanSec)}s drifted from target ${meanSec}s (±${toleranceSec}s)",
+                kotlin.math.abs(empiricalMeanSec - meanSec) <= toleranceSec,
+            )
+        }
+    }
+
+    @Test
+    fun `nextLoopSleepMs fast-retries after single failure and absorbs tiny tails before deadline`() {
+        val rng = kotlin.random.Random(99)
+
+        // Single missed probe with failover enabled -> fast confirmation retry (2.5–4.0s)
+        val fastRetries = (1..30).map {
+            AutoProfileSelector.nextLoopSleepMs(
+                nowElapsedMs = 100_000L,
+                nextFullScanAtMs = 300_000L,
+                fullIntervalMs = 200_000L,
+                consecutiveActiveFailures = 1,
+                failoverEnabled = true,
+                random = rng,
+            )
+        }
+        assertTrue(fastRetries.all { it in 2_500L..4_000L })
+
+        // Fast retry is still clamped to remaining deadline if closer than 2.5s
+        val clampedFastRetry = AutoProfileSelector.nextLoopSleepMs(
+            nowElapsedMs = 100_000L,
+            nextFullScanAtMs = 101_200L,
+            fullIntervalMs = 30_000L,
+            consecutiveActiveFailures = 1,
+            failoverEnabled = true,
+            random = rng,
+        )
+        assertEquals(1_200L, clampedFastRetry)
+
+        // Single missed probe with failover disabled -> normal health tick (12–18s)
+        val normalTick = AutoProfileSelector.nextLoopSleepMs(
+            nowElapsedMs = 100_000L,
+            nextFullScanAtMs = 300_000L,
+            fullIntervalMs = 200_000L,
+            consecutiveActiveFailures = 1,
+            failoverEnabled = false,
+            random = rng,
+        )
+        assertTrue(normalTick in 12_000L..18_000L)
+
+        // Remaining time shorter than health tick clamps directly to exact remaining time
+        val exactRemaining = AutoProfileSelector.nextLoopSleepMs(
+            nowElapsedMs = 100_000L,
+            nextFullScanAtMs = 107_500L,
+            fullIntervalMs = 60_000L,
+            consecutiveActiveFailures = 0,
+            failoverEnabled = true,
+            random = rng,
+        )
+        assertEquals(7_500L, exactRemaining)
+
+        // Within 250ms tolerance -> already due, zero sleep
+        assertTrue(AutoProfileSelector.isFullScanDue(nowElapsedMs = 109_800L, nextFullScanAtMs = 110_000L))
+        assertEquals(
+            0L,
+            AutoProfileSelector.nextLoopSleepMs(
+                nowElapsedMs = 109_800L,
+                nextFullScanAtMs = 110_000L,
+                fullIntervalMs = 30_000L,
+            ),
+        )
+    }
 }
+
 

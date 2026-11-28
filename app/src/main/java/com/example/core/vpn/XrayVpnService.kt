@@ -23,6 +23,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -101,6 +102,7 @@ class XrayVpnService : VpnService() {
         const val EXTRA_PER_APP_MODE = "per_app_mode"
         const val EXTRA_PER_APP_PACKAGES = "per_app_packages"
         const val EXTRA_CHAIN_PROFILES_JSON = "chain_profiles_json"
+        const val EXTRA_FROM_AUTO_SWITCH = "from_auto_switch"
 
         private const val CHANNEL_ID = "nekoxray_vpn_channel"
         private const val NOTIFICATION_ID = 1042
@@ -980,7 +982,11 @@ class XrayVpnService : VpnService() {
                     if (currentSession != activeSessionToken.get()) return@launch
                     activeTunnelSpec = activeTunnelSpec?.copy(settings = latestSettings)
                     if (latestSettings.autoSelectEnabled) {
-                        startAutoSelectMonitor(sessionToken = currentSession, forceImmediateScan = false)
+                        startAutoSelectMonitor(
+                            sessionToken = currentSession,
+                            forceImmediateScan = false,
+                            deferInitialFullScan = true,
+                        )
                     } else {
                         autoSelectJob?.cancel()
                         autoSelectJob = null
@@ -1207,6 +1213,8 @@ class XrayVpnService : VpnService() {
             }
         }.getOrDefault(emptyList())
 
+        val fromAutoSwitch = intent.getBooleanExtra(EXTRA_FROM_AUTO_SWITCH, false)
+
         startForeground(
             NOTIFICATION_ID,
             buildNotification(
@@ -1233,6 +1241,7 @@ class XrayVpnService : VpnService() {
             perAppMode = perAppMode,
             perAppPackages = perAppPackages,
             chainProfiles = chainProfiles,
+            deferInitialAutoSelectScan = fromAutoSwitch,
         )
     }
 
@@ -1365,6 +1374,7 @@ class XrayVpnService : VpnService() {
         perAppMode: PerAppProxyMode,
         perAppPackages: Set<String>,
         chainProfiles: List<ProxyProfile> = emptyList(),
+        deferInitialAutoSelectScan: Boolean = false,
     ) {
         val profileName = profile.displayTitle()
         val sessionToken = activeSessionToken.incrementAndGet()
@@ -1556,6 +1566,7 @@ class XrayVpnService : VpnService() {
                         startAutoSelectMonitor(
                             sessionToken = sessionToken,
                             forceImmediateScan = false,
+                            deferInitialFullScan = deferInitialAutoSelectScan,
                         )
                     } else {
                         autoSelectJob?.cancel()
@@ -1751,15 +1762,17 @@ class XrayVpnService : VpnService() {
     private fun startAutoSelectMonitor(
         sessionToken: Long,
         forceImmediateScan: Boolean,
+        deferInitialFullScan: Boolean = false,
     ) {
         autoSelectJob?.cancel()
         autoSelectJob = serviceScope.launch {
             val repo = resolveRepository()
             var pendingImmediateScan = forceImmediateScan
-            var lastFullScanAtMs = 0L
+            var nextFullScanAtMs = 0L
             var consecutiveActiveFailures = 0
             var configuredMeanSec = -1
             var currentFullIntervalMs = AutoProfileSelector.nextRandomizedIntervalMs(60)
+            var deferredInitialized = false
 
             XrayEngineState.updateAutoSelectState(
                 active = true,
@@ -1793,8 +1806,17 @@ class XrayVpnService : VpnService() {
 
                 val safeMeanSec = latestSettings.autoSelectIntervalSec.coerceIn(15, 1800)
                 if (configuredMeanSec != safeMeanSec) {
+                    val wasAlreadyConfigured = configuredMeanSec != -1
                     configuredMeanSec = safeMeanSec
                     currentFullIntervalMs = AutoProfileSelector.nextRandomizedIntervalMs(safeMeanSec)
+                    if (wasAlreadyConfigured || (deferInitialFullScan && !deferredInitialized && !pendingImmediateScan)) {
+                        deferredInitialized = true
+                        nextFullScanAtMs = SystemClock.elapsedRealtime() + currentFullIntervalMs
+                        XrayEngineState.appendLog(
+                            "INFO",
+                            "Auto-Select: next scan in ${currentFullIntervalMs / 1000L}s (random ${AutoProfileSelector.formatIntervalRange(safeMeanSec)}).",
+                        )
+                    }
                 }
 
                 val status = XrayEngineState.state.value.status
@@ -1806,7 +1828,6 @@ class XrayVpnService : VpnService() {
 
                 val spec = activeTunnelSpec
                 val activeProfileId = spec?.profile?.id ?: XrayEngineState.state.value.activeProfileId
-                val now = System.currentTimeMillis()
 
                 // Tier 1: Lightweight health probe through the active Xray tunnel
                 val activeMs = measureActiveTunnelDelay(timeoutMs = 5_000L)
@@ -1840,15 +1861,14 @@ class XrayVpnService : VpnService() {
                     }
                 }
 
+                val nowAfterProbe = SystemClock.elapsedRealtime()
                 val needFailover = latestSettings.autoSelectFailoverEnabled && consecutiveActiveFailures >= 2
                 val fullScanDue = pendingImmediateScan ||
-                    lastFullScanAtMs == 0L ||
-                    (now - lastFullScanAtMs) >= currentFullIntervalMs
+                    AutoProfileSelector.isFullScanDue(nowAfterProbe, nextFullScanAtMs)
 
                 // Tier 2: Full candidate benchmark & switch evaluation
                 if (needFailover || fullScanDue) {
                     pendingImmediateScan = false
-                    lastFullScanAtMs = System.currentTimeMillis()
                     val switched = runAutoSelectBenchmarkCycle(
                         repo = repo,
                         sessionToken = sessionToken,
@@ -1859,16 +1879,29 @@ class XrayVpnService : VpnService() {
                     if (switched) {
                         break
                     }
-                    // Roll a fresh random A-B interval for the next scan cycle
+                    if (needFailover) {
+                        // Avoid hammering all candidates every tick when network/all nodes are temporarily down
+                        consecutiveActiveFailures = 0
+                    }
+                    // Roll a fresh random A-B interval measured from scan completion using monotonic clock
                     currentFullIntervalMs = AutoProfileSelector.nextRandomizedIntervalMs(safeMeanSec)
+                    nextFullScanAtMs = SystemClock.elapsedRealtime() + currentFullIntervalMs
                     XrayEngineState.appendLog(
                         "INFO",
                         "Auto-Select: next scan in ${currentFullIntervalMs / 1000L}s (random ${AutoProfileSelector.formatIntervalRange(safeMeanSec)}).",
                     )
                 }
 
-                val healthTickMs = AutoProfileSelector.nextRandomizedHealthTickMs(currentFullIntervalMs)
-                delay(healthTickMs)
+                val sleepMs = AutoProfileSelector.nextLoopSleepMs(
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    nextFullScanAtMs = nextFullScanAtMs,
+                    fullIntervalMs = currentFullIntervalMs,
+                    consecutiveActiveFailures = consecutiveActiveFailures,
+                    failoverEnabled = latestSettings.autoSelectFailoverEnabled,
+                )
+                if (sleepMs > 0L) {
+                    delay(sleepMs)
+                }
             }
         }
     }
@@ -1938,7 +1971,8 @@ class XrayVpnService : VpnService() {
 
         if (sessionToken != activeSessionToken.get()) return false
 
-        val freshNow = System.currentTimeMillis()
+        val freshNowElapsed = SystemClock.elapsedRealtime()
+        val freshNowWall = System.currentTimeMillis()
         val decision = AutoProfileSelector.decideSwitch(
             activeProfileId = activeProfileId,
             candidates = batch,
@@ -1946,12 +1980,12 @@ class XrayVpnService : VpnService() {
             switchThresholdMs = settings.autoSelectSwitchThresholdMs,
             failoverEnabled = settings.autoSelectFailoverEnabled,
             lastSwitchAtMs = lastAutoSwitchAtMs,
-            nowMs = freshNow,
+            nowMs = freshNowElapsed,
         )
 
         val target = decision.targetProfile
         if (target != null && target.id != activeProfileId) {
-            lastAutoSwitchAtMs = freshNow
+            lastAutoSwitchAtMs = freshNowElapsed
             val reasonText = when (decision.reason) {
                 AutoSwitchReason.FAILOVER_ACTIVE_UNREACHABLE ->
                     "Failover -> ${target.displayTitle()} (${decision.targetLatencyMs ?: 0}ms)"
@@ -1967,7 +2001,7 @@ class XrayVpnService : VpnService() {
                 active = true,
                 checking = false,
                 currentLatencyMs = decision.targetLatencyMs,
-                lastCheckedAtMs = freshNow,
+                lastCheckedAtMs = freshNowWall,
                 lastAction = reasonText,
                 incrementSwitchCount = true,
             )
@@ -1984,7 +2018,7 @@ class XrayVpnService : VpnService() {
             active = true,
             checking = false,
             currentLatencyMs = decision.activeLatencyMs ?: activeMeasuredMs,
-            lastCheckedAtMs = freshNow,
+            lastCheckedAtMs = freshNowWall,
         )
         return false
     }
@@ -2009,7 +2043,9 @@ class XrayVpnService : VpnService() {
             rules = rules,
             forceProxyOnly = forceProxyOnly,
             allProfiles = allProfiles,
-        )
+        ).apply {
+            putExtra(EXTRA_FROM_AUTO_SWITCH, true)
+        }
         lastStartIntent = Intent(switchIntent)
         handleStartIntent(switchIntent)
         NekoWidgetManager.refreshAll(this)
@@ -2195,6 +2231,7 @@ class XrayVpnService : VpnService() {
         handoffGeneration.incrementAndGet()
         autoSelectJob?.cancel()
         autoSelectJob = null
+        lastAutoSwitchAtMs = 0L
         bootstrapJob?.cancel()
         bootstrapJob = null
         activeStartJob?.cancel()

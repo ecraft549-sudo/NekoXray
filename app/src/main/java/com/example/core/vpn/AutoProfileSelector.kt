@@ -29,6 +29,10 @@ object AutoProfileSelector {
     const val DEFAULT_MAX_CANDIDATES_PER_SCAN = 12
     const val DEFAULT_MIN_SWITCH_COOLDOWN_MS = 20_000L
     const val FAILOVER_MIN_COOLDOWN_MS = 4_000L
+    const val FULL_SCAN_DEADLINE_TOLERANCE_MS = 250L
+    const val FAILOVER_CONFIRM_MIN_MS = 2_500L
+    const val FAILOVER_CONFIRM_MAX_MS = 4_000L
+    const val TAIL_ABSORB_THRESHOLD_MS = 3_000L
 
     /**
      * Maps a target average check interval (in seconds) to a symmetric randomized [A..B] window
@@ -73,6 +77,44 @@ object AutoProfileSelector {
     ): Long {
         val jittered = random.nextLong(12_000L, 18_001L)
         return minOf(jittered, fullIntervalMs.coerceAtLeast(5_000L))
+    }
+
+    /**
+     * Returns true when [nowElapsedMs] has reached [nextFullScanAtMs] (within [FULL_SCAN_DEADLINE_TOLERANCE_MS]
+     * to absorb minor OS timer wake jitter).
+     */
+    fun isFullScanDue(
+        nowElapsedMs: Long,
+        nextFullScanAtMs: Long,
+    ): Boolean = nextFullScanAtMs <= 0L || nowElapsedMs + FULL_SCAN_DEADLINE_TOLERANCE_MS >= nextFullScanAtMs
+
+    /**
+     * Computes the exact next loop sleep duration so that:
+     * 1. After a single missed health probe (with failover enabled), re-probes quickly (2.5–4.0s)
+     *    instead of waiting a full 12–18s tick to confirm node outage.
+     * 2. Otherwise sleeps a jittered health-check tick (12–18s), strictly clamped to the remaining
+     *    time until [nextFullScanAtMs] so full scans never overshoot the randomized [A..B] upper bound.
+     * 3. Absorbs tiny remaining tails (< 3s) into the current sleep to avoid redundant double-wakes
+     *    right before the full scan deadline.
+     */
+    fun nextLoopSleepMs(
+        nowElapsedMs: Long,
+        nextFullScanAtMs: Long,
+        fullIntervalMs: Long,
+        consecutiveActiveFailures: Int = 0,
+        failoverEnabled: Boolean = true,
+        random: kotlin.random.Random = kotlin.random.Random.Default,
+    ): Long {
+        val remainingMs = (nextFullScanAtMs - nowElapsedMs).coerceAtLeast(0L)
+        if (remainingMs <= FULL_SCAN_DEADLINE_TOLERANCE_MS) return 0L
+        if (failoverEnabled && consecutiveActiveFailures == 1) {
+            val fastRetryMs = random.nextLong(FAILOVER_CONFIRM_MIN_MS, FAILOVER_CONFIRM_MAX_MS + 1L)
+            return minOf(fastRetryMs, remainingMs)
+        }
+        val healthTickMs = nextRandomizedHealthTickMs(fullIntervalMs, random)
+        if (remainingMs <= healthTickMs) return remainingMs
+        if (remainingMs - healthTickMs < TAIL_ABSORB_THRESHOLD_MS) return remainingMs
+        return healthTickMs
     }
 
     fun formatIntervalRange(meanSeconds: Int): String {
